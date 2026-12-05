@@ -1,5 +1,7 @@
 name: build
 
+# Development gate: every push and pull request must build and pass the tests
+# on the target platform. Publishing happens in release.yml.
 on:
   push:
     branches: [main]
@@ -32,22 +34,22 @@ jobs:
       - name: Tests
         run: cargo test --all-targets
 
-      - name: Release build
+      - name: Release build (static CRT)
         run: cargo build --release --locked
 
-      - name: Binary size
+      - name: Binary size and dependencies
         shell: pwsh
         run: |
           $exe = "target/release/poe2-pricecheck.exe"
           if (-not (Test-Path $exe)) { throw "binary missing: $exe" }
           $mb = [math]::Round((Get-Item $exe).Length / 1MB, 2)
           Write-Output "size: $mb MB"
-          "SIZE_MB=$mb" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: poe2-pricecheck-windows-x86_64
-          path: target/release/poe2-pricecheck.exe
-          if-no-files-found: error
-          retention-days: 30
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" |
+                     Select-Object -First 1 -ExpandProperty FullName
+          $out = & $dumpbin /nologo /dependents $exe
+          $out | Write-Output
+          if ($out -match "VCRUNTIME|MSVCP|api-ms-win-crt") {
+            throw "the executable depends on the Visual C++ runtime"
+          }

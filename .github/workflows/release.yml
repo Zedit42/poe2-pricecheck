@@ -1,0 +1,104 @@
+name: release
+
+# Two kinds of release:
+#   * pushing a tag v1.2.3 builds that version and publishes it, so the file
+#     can be downloaded without a GitHub login;
+#   * every push to main refreshes a rolling "latest" prerelease, so a build
+#     can be handed to someone without tagging anything first.
+#
+# The executable is attached directly, not inside a zip: a non-technical user
+# should be able to click the file and get an .exe.
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    name: windows-latest / build and publish
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-release
+
+      - name: Version from tag or manifest
+        id: ver
+        shell: pwsh
+        run: |
+          if ("${{ github.ref_type }}" -eq "tag") {
+            $v = "${{ github.ref_name }}"
+          } else {
+            $line = Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1
+            $v = "v" + $line.Matches[0].Groups[1].Value
+          }
+          "version=$v" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Output "version: $v"
+
+      - name: Release build (static CRT)
+        run: cargo build --release --locked
+
+      - name: Check the binary has no redistributable dependency
+        shell: pwsh
+        run: |
+          $exe = "target/release/poe2-pricecheck.exe"
+          if (-not (Test-Path $exe)) { throw "missing $exe" }
+          $mb = [math]::Round((Get-Item $exe).Length / 1MB, 2)
+          Write-Output "size: $mb MB"
+
+          # dumpbin ships with the MSVC toolchain that the runner already has.
+          $dumpbin = (Get-Command dumpbin.exe -ErrorAction SilentlyContinue).Source
+          if (-not $dumpbin) {
+            $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+            $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+            $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" |
+                       Select-Object -First 1 -ExpandProperty FullName
+          }
+          if (-not $dumpbin) { throw "dumpbin not found; cannot verify dependencies" }
+
+          $out = & $dumpbin /nologo /dependents $exe
+          $out | Write-Output
+          $out | Out-File -FilePath dependents.txt -Encoding utf8
+
+          # The point of +crt-static: no C runtime redistributable.
+          if ($out -match "VCRUNTIME|MSVCP|api-ms-win-crt") {
+            throw "the executable still depends on the Visual C++ runtime"
+          }
+      - name: Upload the dependency list
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-dependents
+          path: dependents.txt
+          if-no-files-found: error
+
+      - name: Publish tagged release
+        if: github.ref_type == 'tag'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: target/release/poe2-pricecheck.exe
+          name: poe2-pricecheck ${{ steps.ver.outputs.version }}
+          generate_release_notes: true
+          draft: false
+
+      - name: Publish rolling latest build
+        if: github.ref_type == 'branch'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: Latest build
+          body: |
+            Automatically built from the newest commit on main.
+            Download the .exe below and run it. Nothing else is needed.
+          files: target/release/poe2-pricecheck.exe
+          prerelease: true
+          make_latest: "false"

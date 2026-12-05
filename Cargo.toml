@@ -2,7 +2,7 @@
 name = "poe2-pricecheck"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.75"
+rust-version = "1.92"
 description = "Lightweight Path of Exile 2 price check overlay"
 license = "MIT"
 
@@ -16,6 +16,7 @@ eframe = { version = "0.29", default-features = false, features = ["glow", "defa
 egui = "0.29"
 arboard = { version = "3.7.0", default-features = false }
 global-hotkey = "0.7.0"
+tray-icon = { version = "0.24", default-features = false }
 
 # Phase 2: synthetic Ctrl+Alt+C and the Windows clipboard sequence number.
 # Both are Windows-only; on macOS the keyboard module compiles to a stub so the
@@ -27,6 +28,9 @@ windows-sys = { version = "0.59", features = [
     "Win32_UI_WindowsAndMessaging",
     "Win32_System_DataExchange",
     "Win32_System_Memory",
+    "Win32_System_Console",
+    "Win32_Storage_FileSystem",
+    "Win32_Security",
 ] }
 
 [features]

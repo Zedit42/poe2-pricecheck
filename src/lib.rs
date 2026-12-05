@@ -3,18 +3,26 @@
 //! `main.rs` builds on this library, so the same code is exercised by both
 //! `cargo test` and the shipped executable.
 
+pub mod app;
 pub mod cache;
 pub mod capture;
 pub mod config;
+pub mod console;
+pub mod diag;
 pub mod error;
 pub mod fetch;
+pub mod gui;
 pub mod hotkey;
 pub mod http;
 pub mod index;
+pub mod instance;
 pub mod item_class;
 pub mod keyboard;
 pub mod normalize;
 pub mod parser;
 pub mod query;
 pub mod ratelimit;
+pub mod settings;
 pub mod stats;
+pub mod tray;
+pub mod worker;

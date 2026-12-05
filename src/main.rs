@@ -1,11 +1,14 @@
 //! poe2-pricecheck: a lightweight Path of Exile 2 price check tool.
 //!
-//! Phase 0 is complete. Helpers used by later phases (search path, rate limit
-//! wait decision, cache freshness) are already written and tested; they are
-//! not called yet, which is why they would trigger `dead_code` warnings.
+//! Run with no arguments to start the application: a double click does exactly
+//! that. The subcommands are for development and for the measurement scripts,
+//! and they are the only reason this file has a console at all.
+//!
+//! On Windows the binary is built as a windowed program, so a double click
+//! opens no console window. When arguments are present the process attaches to
+//! the console it was started from, so the subcommands still print.
 #![allow(dead_code)]
-
-mod gui;
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
 use poe2_pricecheck_lib::cache::{self, Cache, NAMES};
 use poe2_pricecheck_lib::config;
@@ -22,6 +25,7 @@ fn usage() -> ! {
         "poe2-pricecheck {}\n\
          \n\
          Usage:\n\
+           poe2-pricecheck                   start the application (double click)\n\
            poe2-pricecheck data --status     cache status\n\
            poe2-pricecheck data --refresh    download and cache the three data files\n\
            poe2-pricecheck data --check      parse and validate the cache\n\
@@ -35,6 +39,55 @@ fn usage() -> ! {
         env!("CARGO_PKG_VERSION")
     );
     std::process::exit(2)
+}
+
+/// Starts the application: first-run configuration, the window, the tray icon.
+fn start_app() -> ! {
+    // A first launch must not ask the user anything, so the configuration file
+    // is written before it is read.
+    match config::ensure_default() {
+        Ok(Some(path)) => println!("created {}", path.display()),
+        Ok(None) => {}
+        Err(e) => eprintln!("could not write the default configuration: {e}"),
+    }
+
+    let cfg = match config::load() {
+        Ok(c) => c,
+        Err(e) => {
+            // A broken configuration is the user's file, not ours to overwrite.
+            eprintln!("could not read configuration: {e}");
+            poe2_pricecheck_lib::diag::log(&format!("config: {e}"));
+            std::process::exit(1);
+        }
+    };
+
+    // One instance only: a second copy would fight over the hotkey.
+    let Some(_guard) =
+        poe2_pricecheck_lib::instance::acquire(poe2_pricecheck_lib::instance::DEFAULT_PORT)
+    else {
+        eprintln!(
+            "{}",
+            poe2_pricecheck_lib::diag::Problem::AlreadyRunning.message()
+        );
+        std::process::exit(0);
+    };
+
+    let settings = poe2_pricecheck_lib::settings::load();
+    if let Some(p) = poe2_pricecheck_lib::diag::log_path() {
+        poe2_pricecheck_lib::diag::trim(&p, 256 * 1024, 2000);
+    }
+    poe2_pricecheck_lib::diag::log(&format!(
+        "start, version {}, hotkey {}",
+        env!("CARGO_PKG_VERSION"),
+        cfg.hotkey_label()
+    ));
+
+    if let Err(e) = poe2_pricecheck_lib::gui::run(cfg, settings.show_tip) {
+        poe2_pricecheck_lib::diag::log(&format!("window: {e}"));
+        eprintln!("could not open the window: {e}");
+        std::process::exit(1);
+    }
+    std::process::exit(0)
 }
 
 fn cmd_status(c: &Cache) -> Result<()> {
@@ -355,10 +408,15 @@ fn cmd_capture(c: &Cache, cfg: &config::Config, once: bool) -> Result<()> {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    // `gui` takes a single argument; every other command takes two.
+
+    // No arguments means a double click: start the application, never a
+    // usage screen.
     if args.is_empty() {
-        usage();
+        start_app();
     }
+
+    // Development subcommands keep their console.
+    poe2_pricecheck_lib::console::attach_parent_console();
 
     let cfg = match config::load() {
         Ok(c) => c,
@@ -368,12 +426,9 @@ fn main() {
         }
     };
 
+    // Kept for the measurement scripts: same path as a double click.
     if args[0] == "gui" {
-        if let Err(e) = gui::run() {
-            eprintln!("could not open the window: {e}");
-            std::process::exit(1);
-        }
-        return;
+        start_app();
     }
 
     if args.len() < 2 {

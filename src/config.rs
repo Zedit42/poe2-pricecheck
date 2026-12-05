@@ -1,4 +1,7 @@
 use crate::error::{Error, Result};
+
+/// Project home page. Also used as the contact point in the User-Agent.
+pub const REPO_URL: &str = "https://github.com/Zedit42/poe2-pricecheck";
 use crate::query::{SingleValueMode, Spec};
 use std::path::{Path, PathBuf};
 
@@ -24,10 +27,14 @@ impl Default for Config {
             // modifier can be added here without touching code.
             hotkey_modifiers: Vec::new(),
             league: "Standard".to_string(),
+            // GGG asks trade API consumers to identify themselves in the
+            // User-Agent. A repository address is the contact point, so the
+            // application works out of the box without the user editing a
+            // configuration file first.
             user_agent: format!(
-                "poe2-pricecheck/{} (contact: {})",
+                "poe2-pricecheck/{} (+{})",
                 env!("CARGO_PKG_VERSION"),
-                "you@example.com"
+                REPO_URL
             ),
             ttl_hours: 24,
             overlay_width: 520,
@@ -92,9 +99,10 @@ impl Config {
             cfg.league = v;
         }
         if let Some(v) = get_str(&doc, "api", "user_agent") {
-            if !v.contains('/') || !v.contains("contact:") {
+            if !v.contains('/') || !(v.contains("contact:") || v.contains("http")) {
                 return Err(Error::Config(
-                    "api.user_agent must contain an application name (name/version) and 'contact:'"
+                    "api.user_agent must contain an application name (name/version) and a \
+                     contact point ('contact:' or a URL)"
                         .into(),
                 ));
             }
@@ -123,6 +131,14 @@ impl Config {
             .map_err(|e| Error::Config(e.to_string()))?;
 
         Ok(cfg)
+    }
+
+    /// How the hotkey is written in the window and the tray menu.
+    pub fn hotkey_label(&self) -> String {
+        if self.hotkey_modifiers.is_empty() {
+            return self.hotkey.clone();
+        }
+        format!("{}+{}", self.hotkey_modifiers.join("+"), self.hotkey)
     }
 
     pub fn search_path(&self) -> String {
@@ -184,6 +200,37 @@ pub fn config_paths() -> Vec<PathBuf> {
     v
 }
 
+/// Directory the application writes to: config.toml, state.toml, pricecheck.log.
+pub fn config_dir() -> Option<PathBuf> {
+    directories::ProjectDirs::from("dev", "poe2pricecheck", "poe2-pricecheck")
+        .map(|p| p.config_dir().to_path_buf())
+}
+
+/// The configuration file the application reads on a normal launch.
+pub fn user_config_path() -> Option<PathBuf> {
+    config_dir().map(|d| d.join("config.toml"))
+}
+
+/// Writes a default `config.toml` when there is none. A first launch must not
+/// ask the user a single question, so this runs before the configuration is
+/// read rather than after it fails.
+pub fn ensure_default() -> Result<Option<PathBuf>> {
+    let Some(path) = user_config_path() else {
+        return Ok(None);
+    };
+    if path.exists() {
+        return Ok(None);
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(&path, DEFAULT_CONFIG)?;
+    Ok(Some(path))
+}
+
+/// Shipped as the initial configuration file.
+pub const DEFAULT_CONFIG: &str = include_str!("../config.example.toml");
+
 pub fn load() -> Result<Config> {
     for p in config_paths() {
         if p.exists() {
@@ -229,7 +276,7 @@ mod tests {
     #[test]
     fn user_agent_without_contact_is_rejected() {
         let err = Config::parse("[api]\nuser_agent = \"something\"").unwrap_err();
-        assert!(format!("{err}").contains("contact:"));
+        assert!(format!("{err}").contains("contact"));
     }
 
     #[test]
