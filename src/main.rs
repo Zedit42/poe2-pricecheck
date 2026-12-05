@@ -14,6 +14,7 @@ use poe2_pricecheck_lib::http;
 use poe2_pricecheck_lib::index::Index;
 use poe2_pricecheck_lib::item_class;
 use poe2_pricecheck_lib::parser::{self, ItemClass};
+use poe2_pricecheck_lib::query::{self, Selection};
 use poe2_pricecheck_lib::stats;
 
 fn usage() -> ! {
@@ -27,7 +28,10 @@ fn usage() -> ! {
            poe2-pricecheck gui               open the empty window (artifact proof)\n\
            poe2-pricecheck stats --count     stats.json counting report\n\
            poe2-pricecheck parse <file>      parse clipboard text (Phase 1)\n\
-           poe2-pricecheck parse -           read clipboard text from stdin\n",
+           poe2-pricecheck parse -           read clipboard text from stdin\n\
+           poe2-pricecheck query <file>      show the filter rows for a parsed item\n\
+           poe2-pricecheck capture           capture mode: hotkey, copy, parse, print\n\
+           poe2-pricecheck capture --once    one capture, no hotkey (for testing)\n",
         env!("CARGO_PKG_VERSION")
     );
     std::process::exit(2)
@@ -201,6 +205,154 @@ fn cmd_parse(c: &Cache, file: &str) -> Result<()> {
     Ok(())
 }
 
+/// Loads the stats index once, for the commands that need it.
+fn load_index(c: &Cache) -> Result<Index> {
+    let body = c.read("stats")?;
+    let root = poe2_pricecheck_lib::stats::Root::parse(&body)?;
+    Ok(Index::build(&root))
+}
+
+/// Parses one item text with the class resolved from the base type.
+fn parse_item(text: &str, ix: &Index) -> parser::Item {
+    let first = parser::parse(text, ix, ItemClass::Other);
+    let class = item_class::class_of(&first.base);
+    parser::parse(text, ix, class)
+}
+
+/// Phase 2 CLI: the selection as the overlay will show it.
+fn cmd_query(c: &Cache, cfg: &config::Config, file: &str) -> Result<()> {
+    let text = std::fs::read_to_string(file)?;
+    let ix = load_index(c)?;
+    let item = parse_item(&text, &ix);
+    let sel = Selection::build(&item, &cfg.query);
+
+    let (matched, total) = sel.matched_and_total();
+    println!(
+        "{} | {} | {}  -  {} of {} lines matched",
+        item.rarity.as_str(),
+        item.name,
+        item.base,
+        matched,
+        total
+    );
+    println!(
+        "{:<4}{:<12} {:>8} {:>8} {:>8}  line",
+        "", "category", "min", "max", "value"
+    );
+    for r in &sel.rows {
+        let mark = if r.include { "[x]" } else { "[ ]" };
+        let flag = if r.band_valid() { "" } else { "  INVALID BAND" };
+        let used = if r.n_values > 1 {
+            format!(" (of {} values, #{} used)", r.n_values, r.value_index + 1)
+        } else {
+            String::new()
+        };
+        println!(
+            "{mark} {:<12} {:>8} {:>8} {:>8}  {}{}{}",
+            r.category,
+            r.format_min(),
+            r.format_max(),
+            query::fmt_step(r.value.value, r.value.decimals),
+            r.label,
+            used,
+            flag
+        );
+    }
+    for p in &sel.pseudo {
+        let mark = if p.include { "[x]" } else { "[ ]" };
+        println!(
+            "{mark} {:<12} {:>8} {:>8} {:>8}  pseudo: {} (from {} lines)",
+            "pseudo",
+            p.min.map(|v| format!("{v:.0}")).unwrap_or_default(),
+            p.max.map(|v| format!("{v:.0}")).unwrap_or_default(),
+            "-",
+            p.label,
+            p.from.len()
+        );
+    }
+    if !sel.unmatched.is_empty() {
+        println!("\nnot filterable ({}):", sel.unmatched.len());
+        for u in &sel.unmatched {
+            println!("  - {u}");
+        }
+    }
+    Ok(())
+}
+
+/// Phase 2 capture mode. With `once` the capture happens immediately, without
+/// registering a global hotkey: that is the path to test on a machine where the
+/// game is not running.
+fn cmd_capture(c: &Cache, cfg: &config::Config, once: bool) -> Result<()> {
+    let ix = load_index(c)?;
+
+    let binding = if once {
+        None
+    } else {
+        Some(poe2_pricecheck_lib::hotkey::Binding::register(
+            &cfg.hotkey,
+            &cfg.hotkey_modifiers,
+        )?)
+    };
+
+    println!("capture mode");
+    if let Some(b) = &binding {
+        println!("  hotkey: {}{:?}", cfg.hotkey, b.hotkey.mods);
+        println!("  press it with an item under the cursor; Ctrl+C here to quit");
+    } else {
+        println!("  --once: sending Ctrl+Alt+C now");
+    }
+
+    loop {
+        if let Some(b) = &binding {
+            b.wait_for_press(std::time::Duration::from_millis(20))?;
+        }
+
+        let began = std::time::Instant::now();
+        let cap = poe2_pricecheck_lib::capture::capture(
+            poe2_pricecheck_lib::keyboard::send_copy_shortcut,
+            poe2_pricecheck_lib::capture::WAIT_BUDGET,
+        );
+
+        match cap {
+            Ok(c) => {
+                if !poe2_pricecheck_lib::capture::looks_like_item(&c.text) {
+                    println!("  not an item on the clipboard, ignored");
+                } else {
+                    let item = parse_item(&c.text, &ix);
+                    let sel = Selection::build(&item, &cfg.query);
+                    println!(
+                        "  {} | {} | {} | {} mods, {} filter rows, {} unmatched",
+                        item.rarity.as_str(),
+                        item.name,
+                        item.base,
+                        item.mods.len(),
+                        sel.rows.len(),
+                        item.unmatched
+                    );
+                }
+                println!(
+                    "  capture {:.1} ms total ({} ms end to end), clipboard: {}",
+                    began.elapsed().as_secs_f64() * 1000.0,
+                    c.latency_ms as i64,
+                    match &c.restore {
+                        poe2_pricecheck_lib::capture::Restore::Text(_) => "previous text restored",
+                        poe2_pricecheck_lib::capture::Restore::UnknownFormat =>
+                            "left as is (not text)",
+                        poe2_pricecheck_lib::capture::Restore::Empty => "nothing to restore",
+                        poe2_pricecheck_lib::capture::Restore::Skipped =>
+                            "not restored (changed again)",
+                    }
+                );
+            }
+            Err(e) => println!("  capture failed: {e}"),
+        }
+
+        if once {
+            return Ok(());
+        }
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     // `gui` takes a single argument; every other command takes two.
@@ -242,6 +394,28 @@ fn main() {
             "--count" => cmd_stats_count(&cache),
             _ => usage(),
         };
+        if let Err(e) = r {
+            eprintln!("error: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
+
+    if args[0] == "query" {
+        if args.len() < 2 {
+            usage();
+        }
+        let r = cmd_query(&cache, &cfg, &args[1]);
+        if let Err(e) = r {
+            eprintln!("error: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
+
+    if args[0] == "capture" {
+        let once = args.iter().any(|a| a == "--once");
+        let r = cmd_capture(&cache, &cfg, once);
         if let Err(e) = r {
             eprintln!("error: {e}");
             std::process::exit(1);

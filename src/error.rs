@@ -7,6 +7,8 @@ pub enum Error {
     Json(serde_json::Error),
     Toml(String),
     Config(String),
+    /// Keyboard / clipboard plumbing (Phase 2).
+    Input(String),
 }
 
 impl fmt::Display for Error {
@@ -17,6 +19,7 @@ impl fmt::Display for Error {
             Error::Json(e) => write!(f, "json error: {e}"),
             Error::Toml(e) => write!(f, "toml error: {e}"),
             Error::Config(s) => write!(f, "configuration error: {s}"),
+            Error::Input(s) => write!(f, "input error: {s}"),
         }
     }
 }

@@ -3,8 +3,11 @@
 # personal details (contact address, league name) never enter the repository.
 
 [hotkey]
-# A single key for now. Modifier support arrives after Phase 2.
+# A single key for now. A bare "." also fires while typing in the game's chat
+# box; add a modifier here to stop that (no code change needed):
+#   modifiers = ["ctrl"]
 key = "."
+modifiers = []
 
 [league]
 # Valid PoE2 leagues should be checked against /api/trade2/data/leagues.
@@ -23,3 +26,20 @@ ttl_hours = 24
 [overlay]
 width = 520
 height = 640
+
+[query]
+# Query-building settings. See docs/ui-spec.md.
+#
+# Half-width of the default value band: min = value * (1 - w), max = value * (1 + w).
+range_width = 0.3
+# Buttons beside each row; each sets min to that share of the rolled value.
+ratio_presets = [60, 80, 90, 100]
+# Should a mod row start included? Off by default: a price check narrows down.
+include_by_default = false
+# Pseudo rows (total resistance and similar) start included, they narrow rather
+# than exclude.
+pseudo_include_by_default = true
+# Lines with two numbers ("Adds 26 to 47"): "lower", "higher" or "both".
+single_value_mode = "lower"
+# Wait this long after the last edit before asking the trade API for a count.
+debounce_ms = 400

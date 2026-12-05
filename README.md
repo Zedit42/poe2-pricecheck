@@ -11,10 +11,20 @@ background.
 - [x] **Phase 0** - repository, data cache, rate limit parser, empty window
 - [x] **Phase 1** - clipboard parser, stat id lookup. Measured on nine real
       clipboard samples: 62 of 62 mod lines resolve. Details below.
-- [ ] Phase 2 - global hotkey, clipboard capture and restore
+- [x] **Phase 2** - global hotkey, clipboard capture and restore, capture mode.
 - [ ] Phase 3 - trade API search/fetch plus rate limit governor
 - [ ] Phase 4 - overlay window
 - [ ] Phase 5 - performance measurement
+
+## Query model and UI contract
+
+`docs/ui-spec.md` is the contract for Phase 3 (query builder) and Phase 4
+(overlay). Its implementation is `src/query.rs`: include flags, default value
+bands, ratio buttons, two-value lines, pseudo rows and reset all live there, so
+the overlay is a view over tested data rather than a place where a range is
+decided. Measured on the corpus (`tests/query_corpus.rs`): 62 mod lines become
+**58 filter rows**, 4 lines are reported as not filterable (constant mods with
+no number), and all 58 bands are ascending.
 
 ## Constraints
 
@@ -311,3 +321,71 @@ Accessories never enter the `(Local)` table; asserted for every accessory sample
 extracted from live `trade2/fetch` responses** (2026-12-06). All 89 resolve:
 **89/89**. That measurement covers bracket markup and the signed/unsigned
 template variants on real trade data, independent of any clipboard sample.
+
+---
+
+# Phase 2: hotkey, capture, restore
+
+```
+poe2-pricecheck capture           hotkey -> Ctrl+Alt+C -> clipboard -> parse
+poe2-pricecheck capture --once    same, without registering a hotkey
+poe2-pricecheck query <file>      the filter rows for a parsed item
+```
+
+`capture` prints one line per press: item, mod count, filter row count, the
+measured capture latency and what happened to the clipboard.
+
+## What it does, in order
+
+1. Reads the current clipboard text.
+2. Sends `Ctrl+Alt+C` once (`SendInput`): Ctrl down, Alt down, C down/up, Alt
+   up, Ctrl up. One chord, no repeat.
+3. Polls the clipboard every 5 ms for up to 400 ms until the text changes.
+4. Writes the previous text back, unless the clipboard changed again after the
+   read (then the newer content wins).
+
+A timeout is an error, not a fallback: the tool never prices the user's old
+clipboard.
+
+## What it does not do
+
+No game memory read, no packet capture, no DLL injection, no keyboard hook, no
+retry of the key press, no second shortcut. The clipboard is the whole channel.
+
+## Clipboard restore limits
+
+* **Text** is restored.
+* **Anything that is not text** (an image, copied files) is **left alone**. The
+  overlay reports `left as is (not text)`. Re-serialising unknown clipboard
+  formats risks destroying the user's data, which is worse than leaving the item
+  text behind.
+* If the clipboard changed again after the read, nothing is restored.
+
+## Known limitation: bare `.`
+
+A bare `.` also fires while typing in the game's chat box. This is left in place
+for this phase by decision. The fix is configuration, not code:
+
+```toml
+[hotkey]
+key = "."
+modifiers = ["ctrl"]
+```
+
+`modifiers` accepts `ctrl`, `alt`, `shift`, `super`, in any combination, and is
+validated at startup (an unknown modifier fails with a message naming it).
+
+## Measured
+
+* `src/capture.rs`: 5 tests, including a real clipboard round trip (previous
+  text restored) and a timeout that must not return stale text.
+* `src/hotkey.rs`: 6 tests for key and modifier parsing, including the error
+  message for an unknown key.
+* `src/keyboard.rs`: 1 test; the Windows path cannot be asserted in a unit test
+  because it types into whatever window has focus. It is exercised by
+  `capture` on the target machine.
+
+**Not measured: the end-to-end latency from keypress to visible overlay.** The
+overlay is Phase 4. `capture` prints the capture half of it (shortcut to
+clipboard text); the target of 80 ms from hotkey to visible window is measured
+in Phase 5, on Windows, against Exiled Exchange 2.

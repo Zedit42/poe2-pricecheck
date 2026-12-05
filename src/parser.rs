@@ -33,6 +33,17 @@ pub enum Rarity {
 }
 
 impl Rarity {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Rarity::Normal => "Normal",
+            Rarity::Magic => "Magic",
+            Rarity::Rare => "Rare",
+            Rarity::Unique => "Unique",
+            Rarity::Currency => "Currency",
+            Rarity::Unknown => "Unknown",
+        }
+    }
+
     pub fn parse(s: &str) -> Rarity {
         match s.trim() {
             "Normal" => Rarity::Normal,

@@ -277,3 +277,54 @@ the trade API documentation does not state:
    whose text is a name rather than a value end with `- Unscalable Value`.
 
 Detail and per-sample counts: `README.md`, section "Phase 1 status".
+
+---
+
+## `(Local)` templates: the exact list
+
+Measured on `trade2/data/stats` (2026-12-07). `(Local)` marks a template that
+refers to the item's own base defence rather than to a global modifier. There
+are **40 such entries across 7 categories**, and they cover only **six
+families**:
+
+```
+# to maximum Energy Shield      explicit, fractured, rune, desecrated
+# to Evasion Rating              explicit, fractured, rune, desecrated
+#% increased Evasion Rating     explicit, fractured, crafted, enchant, desecrated
+# to Armour                      explicit, fractured, rune, desecrated
+#% increased Armour              explicit, fractured, crafted, enchant, desecrated
+# to Accuracy Rating             explicit, fractured, crafted, rune, desecrated
+#% increased Attack Speed        explicit, fractured, crafted, enchant, rune, desecrated
+#% increased Block chance       explicit, fractured, crafted, enchant, rune, desecrated
+Culling Strike                  implicit (constant, no value)
+```
+
+That is eight templates once `Culling Strike` is included, repeated across the
+categories that can roll them.
+
+**Consequence, and a corrected assumption:** `#% increased Physical Damage`
+has **no** `(Local)` form. On the corpus crossbow, `144% increased Physical
+Damage` resolves to the global id `explicit.stat_1509134228`. The distinction
+between a weapon's flat physical damage and a ring's is not local versus
+global; it is the `to Attacks` suffix:
+
+```
+Adds # to # Physical Damage          explicit.stat_1940865751
+Adds # to # Physical Damage to Attacks   explicit.stat_3032590688
+```
+
+So a `(Local)` lookup is only ever relevant for armour, evasion, energy shield,
+accuracy, attack speed and block. Everything else is global regardless of item
+class.
+
+## Local versus global, measured
+
+```
+Starkonja's Head (helmet):  153% increased Evasion Rating
+  -> #% increased Evasion Rating (Local)   explicit.stat_124859000
+Golem Bond (belt):          20% increased Evasion Rating
+  -> #% increased Evasion Rating           explicit.stat_2106365538
+```
+
+Same text, different class, different id. Pinned by
+`tests/clipboard_corpus.rs::same_text_different_class_gives_different_ids`.
