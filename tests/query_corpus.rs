@@ -6,7 +6,6 @@
 //! negated, the two-value lines produce one row each in `lower` mode and two in
 //! `both`, and the pseudo totals equal the sum of the lines they came from.
 
-use poe2_pricecheck_lib::cache::Cache;
 use poe2_pricecheck_lib::index::Index;
 use poe2_pricecheck_lib::item_class;
 use poe2_pricecheck_lib::parser::{self, ItemClass};
@@ -25,11 +24,13 @@ const SAMPLES: &[(&str, &str)] = &[
     ("rare-belts-golem-bond", "Belts"),
 ];
 
+/// The index is built from the committed snapshot, not from the runtime cache:
+/// CI has no cache, and a test that needs a network download first is not a
+/// test. Same source as `tests/clipboard_corpus.rs`.
 fn index() -> Index {
-    let cache = Cache::new(Cache::default_root().unwrap(), 24);
-    let body = cache.read("stats").expect("stats.json is cached");
-    let root = Root::parse(&body).expect("stats.json parses");
-    Index::build(&root)
+    let body =
+        std::fs::read_to_string("tests/corpus/stats-full.json").expect("full stats snapshot");
+    Index::build(&Root::parse(&body).expect("stats parse"))
 }
 
 fn item(text: &str, ix: &Index) -> parser::Item {
