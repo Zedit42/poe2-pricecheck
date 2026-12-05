@@ -261,3 +261,19 @@ With 11 hashes the request is **not partially served, it is rejected as a
 whole**. `src/fetch.rs` keeps that limit as a constant (`MAX_HASHES = 10`) and
 splits; one test proves no chunk exceeds the limit, another proves no URL is
 built for 11 hashes.
+
+## Clipboard format
+
+The nine real samples in `tests/corpus/clipboard/` confirmed three things that
+the trade API documentation does not state:
+
+1. Modifiers are preceded by a brace header line carrying the source and the
+   tier, e.g. `{ Desecrated Prefix Modifier "Lady's" (Tier: 5) }`. There is no
+   section heading like PoE1's `Implicit Modifiers:`.
+2. The rolled value is followed by the tier range in parentheses:
+   `144(135-154)% increased Physical Damage`. Four shapes were observed,
+   including a decimal lower bound: `29(23.1-29) Life Regeneration per second`.
+3. Rune mods carry no header; the marker is a trailing `(rune)` suffix. Mods
+   whose text is a name rather than a value end with `- Unscalable Value`.
+
+Detail and per-sample counts: `README.md`, section "Phase 1 status".

@@ -155,17 +155,29 @@ fn cmd_parse(c: &Cache, file: &str) -> Result<()> {
     // The class cannot be known before the base type is known. The first pass
     // uses Other, the base type is read from it, and armour/weapon items are
     // parsed a second time with the correct class.
+    // The class cannot be known before the base type is known, and the base
+    // type lives in the header block. Always re-parse with the resolved class
+    // so the report names it.
     let first = parser::parse(&text, &index, ItemClass::Other);
     let class = item_class::class_of(&first.base);
-    let item = if class.uses_local() {
-        parser::parse(&text, &index, class)
-    } else {
-        first
-    };
+    let item = parser::parse(&text, &index, class);
 
     println!("rarity : {:?}", item.rarity);
     println!("name   : {}", item.name);
-    println!("base   : {}  (class: {:?})", item.base, item.class);
+    println!(
+        "base   : {}  (trade class: {})",
+        item.base,
+        item.class.as_str()
+    );
+    if !item.item_class_label.is_empty() {
+        println!("slot   : {}", item.item_class_label);
+    }
+    if !item.flags.is_empty() {
+        println!("flags  : {}", item.flags.join(", "));
+    }
+    if !item.flavour.is_empty() {
+        println!("flavour: {} line(s)", item.flavour.len());
+    }
     println!(
         "mods   : {} lines, {} unmatched\n",
         item.mods.len(),

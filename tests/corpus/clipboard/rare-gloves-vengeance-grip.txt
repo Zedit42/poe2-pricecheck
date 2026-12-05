@@ -1,0 +1,27 @@
+Item Class: Gloves
+Rarity: Rare
+Vengeance Grip
+Gleaming Cuffs
+--------
+Quality: +20% (augmented)
+Armour: 113 (augmented)
+Energy Shield: 31 (augmented)
+--------
+Requires: Level 75, 52 Str, 52 Int
+--------
+Sockets: S 
+--------
+Item Level: 84
+--------
+{ Prefix Modifier "Annealed" (Tier: 4) — Damage, Physical, Attack }
+Adds 9(6-10) to 13(12-17) Physical Damage to Attacks
+{ Prefix Modifier "Blasting" (Tier: 2) — Damage, Elemental, Fire, Attack }
+Adds 24(20-24) to 33(33-36) Fire damage to Attacks
+{ Prefix Modifier "Frozen" (Tier: 4) — Damage, Elemental, Cold, Attack }
+Adds 12(11-13) to 18(18-21) Cold damage to Attacks
+{ Suffix Modifier "of Valour" (Tier: 3) — Life }
+Gain 42(41-53) Life per enemy killed
+{ Desecrated Suffix Modifier "of Haast" (Tier: 1) — Elemental, Cold, Resistance }
++45(41-45)% to Cold Resistance
+{ Suffix Modifier "of Ephij" (Tier: 1) — Elemental, Lightning, Resistance }
++41(41-45)% to Lightning Resistance

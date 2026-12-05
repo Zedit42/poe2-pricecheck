@@ -1,9 +1,18 @@
 {
- "source": "trade2/data/items (measured) + corpus base types",
+ "source": "trade2/data/items (measured 2026-12-06) + nine-item clipboard corpus (2026-12-07)",
  "base_classes": {
   "Crude Bow": "weapon",
   "Felt Cap": "armour",
   "Gold Amulet": "accessory",
-  "Waystone (Tier 1)": "map"
+  "Waystone (Tier 1)": "map",
+  "Lapis Amulet": "accessory",
+  "Linen Belt": "accessory",
+  "Lazuli Ring": "accessory",
+  "Ruby Ring": "accessory",
+  "Vagabond Armour": "armour",
+  "Fortress Sabatons": "armour",
+  "Gleaming Cuffs": "armour",
+  "Leatherbound Hood": "armour",
+  "Siege Crossbow": "weapon"
  }
 }

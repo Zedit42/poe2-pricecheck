@@ -1,0 +1,29 @@
+Item Class: Boots
+Rarity: Rare
+Vortex March
+Fortress Sabatons
+--------
+Quality: +20% (augmented)
+Armour: 176 (augmented)
+Evasion Rating: 161 (augmented)
+--------
+Requires: Level 75, 56 Str, 56 Dex
+--------
+Sockets: S 
+--------
+Item Level: 82
+--------
++40 to maximum Mana (rune)
+--------
+{ Prefix Modifier "Chalybeous" (Tier: 1) — Mana }
++108(105-124) to maximum Mana
+{ Prefix Modifier "Cheetah's" (Tier: 2) — Speed }
+30% increased Movement Speed
+{ Prefix Modifier "Stalwart" (Tier: 6) — Life }
++59(40-59) to maximum Life
+{ Suffix Modifier "of the Jaguar" (Tier: 2) — Attribute }
++30(28-30) to Dexterity
+{ Suffix Modifier "of Haast" (Tier: 1) — Elemental, Cold, Resistance }
++43(41-45)% to Cold Resistance
+{ Suffix Modifier "of Tzteosh" (Tier: 1) — Elemental, Fire, Resistance }
++45(41-45)% to Fire Resistance

@@ -1,0 +1,27 @@
+Item Class: Amulets
+Rarity: Rare
+Agony Pendant
+Lapis Amulet
+--------
+Requires: Level 60
+--------
+Item Level: 81
+--------
+{ Enhancement }
+Allocates Heavy Frost — Unscalable Value
+--------
+{ Implicit Modifier — Attribute }
++13(10-15) to Intelligence
+--------
+{ Prefix Modifier "Focused" (Tier: 6) — Attack }
++71(61-84) to Accuracy Rating
+{ Prefix Modifier "Stalwart" (Tier: 6) — Life }
++41(40-59) to maximum Life
+{ Desecrated Prefix Modifier "Lady's" (Tier: 5) }
++32(30-33) to Spirit
+{ Suffix Modifier "of the Sharpshooter" (Tier: 1) }
++3 to Level of all Projectile Skills
+{ Suffix Modifier "of the Lightning" (Tier: 2) — Elemental, Lightning, Resistance }
++39(36-40)% to Lightning Resistance
+{ Suffix Modifier "of Stitching" (Tier: 3) — Life }
+16(16-18)% of Damage taken Recouped as Life

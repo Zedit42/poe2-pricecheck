@@ -1,0 +1,27 @@
+Item Class: Body Armours
+Rarity: Unique
+Irongrasp
+Vagabond Armour
+--------
+Quality: +20% (augmented)
+Armour: 249 (augmented)
+Evasion Rating: 213 (augmented)
+--------
+Requires: Level 16, 17 Str, 17 Dex
+--------
+Sockets: S S 
+--------
+Item Level: 81
+--------
+{ Unique Modifier — Armour, Evasion }
+150(100-150)% increased Armour and Evasion
+{ Unique Modifier }
++138(100-150) to Stun Threshold
+{ Unique Modifier — Damage, Attack }
+Iron Grip — Unscalable Value
+{ Unique Modifier — Caster }
+Iron Will — Unscalable Value
+{ Unique Modifier — Attribute }
++26(20-30) to Strength
+--------
+A power unknown aids your own.

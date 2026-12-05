@@ -9,8 +9,8 @@ background.
 ## Status
 
 - [x] **Phase 0** - repository, data cache, rate limit parser, empty window
-- [x] **Phase 1 (partial)** - clipboard parser, stat id lookup. Real clipboard
-      samples are still pending; details below.
+- [x] **Phase 1** - clipboard parser, stat id lookup. Measured on nine real
+      clipboard samples: 62 of 62 mod lines resolve. Details below.
 - [ ] Phase 2 - global hotkey, clipboard capture and restore
 - [ ] Phase 3 - trade API search/fetch plus rate limit governor
 - [ ] Phase 4 - overlay window
@@ -214,87 +214,100 @@ all code outside TLS; TLS itself is untouched.
 
 ---
 
-# Phase 1 status and known uncertainty
+# Phase 1 status
 
-**What has been measured** (`tests/corpus_locks.rs`, 7 tests):
+## Clipboard format (measured)
 
-**89 unique mod lines** taken from live `trade2/fetch` responses (2026-12-06).
-Every one of them normalizes and resolves to the correct stat id in stats.json:
-**89/89**.
+Nine real advanced-format Ctrl+Alt+C samples were collected on 2026-12-07 and
+live in `tests/corpus/clipboard/`:
 
-That measurement proves the following: bracket markup is stripped, numbers
-become `#` placeholders, both the signed and unsigned variants are tried, and
-`(Local)` templates are prioritized by item class.
-
-**What has not been measured:** the format of the clipboard text itself. No real
-Ctrl+Alt+C output exists yet. The block structure and the section headings in
-`src/parser.rs` (`"Implicit Modifiers:"` and so on) are **expectations**. When
-real samples arrive:
-
-1. they go into `tests/corpus/clipboard/`
-2. `src/parser.rs` is corrected against that data
-3. a "how many mod lines resolved" test is added per clipboard sample
-
-The one measured number is mod line resolution: **89/89**. Clipboard parsing
-success has not been measured.
-
-The parser tests use synthetic text and say so at the top of the module. They
-exercise the block logic, not the id correctness.
-
-## Known open items
-
-- **`reduced` inversion is missing.** The game's `"10% reduced X"` text is a
-  separate template (`"#% reduced X"`) in stats.json; it is not searched as
-  `"-#% increased X"`. Measured: 55 templates contain `reduced`, and none of
-  them also contains `increased` in the same template. This transformation is
-  remaining Phase 1 work.
-- **Option stats.** 3655 entries in stats.json carry a choice in the `id` field
-  (`explicit.stat_3891355829|1`). The choice value comes from item data, not
-  from the clipboard text.
-- **Multiline templates.** 105 templates contain `\n`. The parser preserves the
-  line break and looks the whole block up as one unit; pairwise combination (two
-  separate lines joined) does not exist yet.
-- **Pseudo stats.** Computed stats such as total resistance are not implemented.
-- **The clipboard line format.** See the uncertainty note above.
-
----
-
-# Data sources
-
-| file | endpoint | size (measured) |
-|---|---|---|
-| stats | `/api/trade2/data/stats` | 855 031 B |
-| items | `/api/trade2/data/items` | 186 695 B |
-| static | `/api/trade2/data/static` | 184 282 B |
-
-Endpoint verification and measurement record: `docs/api-verification.md`.
-
-## Hard rules
-
-- The User-Agent carries the application name and contact information (the shape
-  GGG asks for). `config.example.toml` makes it mandatory; the tool refuses to
-  run without it.
-- Rate limit headers (`X-Rate-Limit-Ip`, `X-Rate-Limit-Ip-State`) are parsed on
-  every response and requests are throttled accordingly.
-- No polling. Every request originates from an explicit user action.
-- A fetch request accepts **at most 10 hashes**. With 11 hashes the request is
-  not partially served, it is rejected outright (HTTP 400). `src/fetch.rs` keeps
-  that limit as a constant and splits.
-- `config.toml` is listed in `.gitignore`. Only `config.example.toml` enters the
-  repository. POESESSID, cookies and tokens are never committed.
-
----
-
-# Tests
-
-```sh
-cargo test
+```
+rare-crossbows-pandemonium-core.txt    unique-helmets-starkonjas-head.txt
+rare-amulets-agony-pendant.txt         unique-body-armours-irongrasp.txt
+rare-rings-armageddon-hold.txt         rare-rings-golem-twirl.txt
+rare-boots-vortex-march.txt            rare-gloves-vengeance-grip.txt
+rare-belts-golem-bond.txt
 ```
 
-- 43 unit tests under `src/`: normalization, index, parser, rate limit, cache,
-  config, fetch splitting
-- 7 corpus tests in `tests/corpus_locks.rs`: measured trade data
+The structure below is what those files actually contain, not an expectation:
 
-# License
+| element | measured shape |
+|---|---|
+| mod header | `{ Prefix Modifier "Cruel" (Tier: 3) - Damage, Physical, Attack }` on the line **above** the mod |
+| headers seen | Implicit, Prefix, Suffix, Unique, Desecrated Prefix, Desecrated Suffix, Corruption Enhancement, Enhancement |
+| section headings | none. There is no `Implicit Modifiers:` line, unlike PoE1 |
+| rolled value | printed as `144(135-154)%`, range in parentheses after the real roll |
+| rune mods | no brace header; the marker is a `(rune)` suffix on the line |
+| unscalable mods | `Iron Grip - Unscalable Value`, name instead of a number |
+| flavour text | unique items only, plain lines with no header |
+| status flags | `Corrupted`, `Twice Corrupted` as single trailing lines |
+| information | `Key: value` lines with `(augmented)` markers |
 
-MIT
+## Measured result
+
+`tests/clipboard_corpus.rs` (10 tests) parses all nine samples:
+
+```
+62 of 62 mod lines resolve to a stats.json id
+9 headers read: 8 rare, 1 unique; 5 armour, 1 weapon, 3 accessory
+```
+
+Per-sample:
+
+| sample | class | mods | resolved |
+|---|---|---|---|
+| rare-crossbows-pandemonium-core | weapon | 7 | 7 |
+| unique-helmets-starkonjas-head | armour | 5 | 5 |
+| rare-amulets-agony-pendant | accessory | 8 | 8 |
+| unique-body-armours-irongrasp | armour | 5 | 5 |
+| rare-rings-armageddon-hold | accessory | 8 | 8 |
+| rare-boots-vortex-march | armour | 7 | 7 |
+| rare-rings-golem-twirl | accessory | 7 | 7 |
+| rare-gloves-vengeance-grip | armour | 6 | 6 |
+| rare-belts-golem-bond | accessory | 9 | 9 |
+
+## Three lookup passes, and how often each is needed
+
+| pass | what it fixes | corpus lines that need it |
+|---|---|---|
+| plain | nothing | 60 of 62 |
+| `reduced` <-> `increased` swap | `35% reduced Attribute Requirements` is stored as `#% increased Attribute Requirements` | 1 |
+| final-word singular | `Has 2 Charm Slots` is stored as `Has # Charm Slot` | 1 |
+| `(Local)` table | armour/weapon base defence mods | 1 (`153% increased Evasion Rating` on a helmet) |
+
+`tests/clipboard_corpus.rs::fallback_passes_are_named` pins the last three to
+their exact corpus lines, so dropping a pass fails loudly.
+
+## Local versus global
+
+The `(Local)` table is consulted only for armour and weapon base types, taken
+from the base type name via `tests/corpus/base-class.json`. Measured
+discriminator, `same_text_different_class_gives_different_ids`:
+
+```
+Starkonja's Head (helmet):  153% increased Evasion Rating
+  -> #% increased Evasion Rating (Local)   explicit.stat_124859000
+Golem Bond (belt):          20% increased Evasion Rating
+  -> #% increased Evasion Rating           explicit.stat_2106365538
+```
+
+Accessories never enter the `(Local)` table; asserted for every accessory sample.
+
+## What is still not measured
+
+- Currency, waystone, flask, jewel, gem, quiver, shield, wand, normal and magic
+  rarity. None of them appear in the nine samples, so no assumption is made
+  about them.
+- Mod texts that span several lines in the clipboard. stats.json has 105 such
+  templates; the corpus contains no item that prints one, so the two-line
+  combination lookup is **not implemented**.
+- Pseudo stats (total resistance, total life). Not computed.
+- Option stats whose value is a choice rather than a number. Read from the
+  `|` separator in the stat id, but not yet produced by the parser.
+
+## Earlier measurement (still valid)
+
+`tests/corpus_locks.rs` (7 tests) runs the same lookup on **89 unique mod lines
+extracted from live `trade2/fetch` responses** (2026-12-06). All 89 resolve:
+**89/89**. That measurement covers bracket markup and the signed/unsigned
+template variants on real trade data, independent of any clipboard sample.

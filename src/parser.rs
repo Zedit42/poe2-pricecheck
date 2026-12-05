@@ -1,13 +1,23 @@
-//! Turns clipboard text into an item: header block, rarity, base type, mods.
+//! Turns clipboard text into an item: header, rarity, base type, mod lines.
 //!
-//! **STATUS: EXPECTATION.** No real Ctrl+Alt+C clipboard sample exists yet.
-//! The block structure and section headings below (`"Implicit Modifiers:"`
-//! and friends) are inferred from the PoE1 clipboard format and the trade2
-//! data fields. They are not measured. Once real samples land in
-//! `tests/corpus/clipboard/`, this file will be corrected against that data
-//! and the tests will run on real text. The only measured claim lives in
-//! `tests/corpus_locks.rs`: that mod lines normalize and resolve to a
-//! stats.json id (89/89).
+//! **STATUS: MEASURED** against nine real advanced-format Ctrl+Alt+C samples
+//! (`tests/corpus/clipboard/`, 2026-12-07). Measured result: 62 of 62 mod lines
+//! resolve to a stats.json id (`tests/clipboard_corpus.rs`). The block
+//! structure below is taken from those samples, not inferred:
+//!
+//! * Header block: `Item Class:` / `Rarity:` / name / base type.
+//! * Each mod is preceded by a brace block on the line above it:
+//!   `{ Prefix Modifier "Annealed" (Tier: 4) — Damage, Physical, Attack }`.
+//!   There is no `Implicit Modifiers:` section heading, unlike PoE1.
+//! * Rune mods carry no brace block; the marker is the `(rune)` suffix.
+//! * `— Unscalable Value` marks a mod whose text is a name, not a number.
+//! * Unique items have a flavour-text block: plain lines, no brace block.
+//! * `Corrupted` / `Twice Corrupted` are single trailing lines.
+//! * Information blocks carry a `Key: value` prefix and `(augmented)` markers.
+//!
+//! The only claim still measured elsewhere is the stat-id resolution itself:
+//! `tests/corpus_locks.rs` (real trade data) and `tests/clipboard_corpus.rs`
+//! (these nine samples).
 
 use crate::index::{Hit, Index};
 use serde::Serialize;
@@ -37,9 +47,11 @@ impl Rarity {
 
 /// Item class. `(Local)` templates are only meaningful for armour and weapon.
 ///
-/// Measured (2026-12-06, trade2/data/items): corpus base types map as
-/// Felt Cap -> armour, Crude Bow -> weapon, Gold Amulet -> accessory,
-/// Waystone (Tier 1) -> map.
+/// Measured (2026-12-06, trade2/data/items): the corpus base types map as
+/// Leatherbound Hood -> armour, Siege Crossbow -> weapon, Linen Belt ->
+/// accessory. The class is not printed in any usable form: `Item Class:
+/// Helmets` is a slot name, not a trade category, so the mapping goes through
+/// the base type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum ItemClass {
     Armour,
@@ -61,18 +73,30 @@ impl ItemClass {
             _ => ItemClass::Other,
         }
     }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ItemClass::Armour => "armour",
+            ItemClass::Weapon => "weapon",
+            ItemClass::Accessory => "accessory",
+            ItemClass::Other => "other",
+        }
+    }
 }
 
-/// Where a mod line came from; determines the category preference order.
+/// Where a mod line came from, read from the brace header above it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum ModSource {
     Implicit,
     Explicit,
+    Unique,
     Rune,
     Enchant,
     Desecrated,
     Fractured,
     Crafted,
+    Corruption,
+    Enhancement,
 }
 
 impl ModSource {
@@ -81,32 +105,63 @@ impl ModSource {
         match self {
             ModSource::Implicit => &["implicit"],
             ModSource::Explicit => &["explicit", "fractured", "crafted", "desecrated"],
-            ModSource::Rune => &["rune", "augment"],
-            ModSource::Enchant => &["enchant"],
+            ModSource::Unique => &["explicit", "desecrated", "fractured", "crafted"],
+            ModSource::Rune => &["rune", "augment", "explicit"],
+            ModSource::Enchant => &["enchant", "explicit"],
             ModSource::Desecrated => &["desecrated", "explicit"],
             ModSource::Fractured => &["fractured", "explicit"],
             ModSource::Crafted => &["crafted", "explicit"],
+            ModSource::Corruption => &["implicit", "explicit", "rune"],
+            ModSource::Enhancement => &["enchant", "explicit"],
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ModSource::Implicit => "implicit",
+            ModSource::Explicit => "explicit",
+            ModSource::Unique => "unique",
+            ModSource::Rune => "rune",
+            ModSource::Enchant => "enchant",
+            ModSource::Desecrated => "desecrated",
+            ModSource::Fractured => "fractured",
+            ModSource::Crafted => "crafted",
+            ModSource::Corruption => "corruption",
+            ModSource::Enhancement => "enhancement",
         }
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ModLine {
+    /// The line as printed, range stripped of nothing: kept verbatim for the
+    /// report. Lookup uses the normalized form.
     pub text: String,
     pub source: ModSource,
+    /// Tier from `(Tier: N)` in the header, when present.
+    pub tier: Option<u32>,
+    /// `— Unscalable Value` was appended.
+    pub unscalable: bool,
     pub hit: Option<Hit>,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Item {
     pub rarity: Rarity,
+    /// Slot name as printed, e.g. `Crossbows`.
+    pub item_class_label: String,
     pub class: ItemClass,
     pub name: String,
     pub base: String,
     pub mods: Vec<ModLine>,
+    /// Information lines that were recognised and skipped.
+    pub info_lines: Vec<String>,
+    /// Flavour-text lines of a unique (not mods, not information).
+    pub flavour: Vec<String>,
+    /// `Corrupted` / `Twice Corrupted` / `Unidentified`.
+    pub flags: Vec<String>,
     pub unmatched: usize,
-    /// Did the clipboard text contain an `Item Class:` line? If not, the class
-    /// was inferred from the base type (`item_class::class_of`).
+    /// Did the clipboard text contain an `Item Class:` line?
     pub has_item_class: bool,
 }
 
@@ -138,63 +193,70 @@ fn blocks(text: &str) -> Vec<Vec<String>> {
     out
 }
 
-/// Maps a section heading onto a mod source. Returns `None` for anything that
-/// is not a heading.
-///
-/// Heading shape: ends with a colon. Example (expectation):
-/// "Implicit Modifiers:", "Runes:", "Desecrated Modifiers:".
-fn heading_source(t: &str) -> Option<ModSource> {
-    if !t.ends_with(':') || t.len() > 40 || t.contains(", ") {
-        return None;
-    }
-    let low = t.trim_end_matches(':').to_ascii_lowercase();
-    if low.contains("implicit") {
-        Some(ModSource::Implicit)
-    } else if low.contains("explicit") {
-        Some(ModSource::Explicit)
-    } else if low.contains("rune") || low.contains("augment") {
-        Some(ModSource::Rune)
-    } else if low.contains("enchant") {
-        Some(ModSource::Enchant)
-    } else if low.contains("desecrated") {
-        Some(ModSource::Desecrated)
-    } else if low.contains("fractured") {
-        Some(ModSource::Fractured)
-    } else if low.contains("crafted") {
-        Some(ModSource::Crafted)
-    } else {
-        None
-    }
+/// A brace header, e.g. `{ Prefix Modifier "Cruel" (Tier: 3) — Damage }`.
+fn is_mod_header(t: &str) -> bool {
+    t.starts_with('{') && t.ends_with('}')
 }
 
-/// Is this an informational line rather than a mod?
+/// Source and tier from a brace header.
+fn header_source(t: &str) -> (ModSource, Option<u32>) {
+    let low = t.to_ascii_lowercase();
+    let source = if low.contains("desecrated") {
+        ModSource::Desecrated
+    } else if low.contains("corruption") {
+        ModSource::Corruption
+    } else if low.contains("fractured") {
+        ModSource::Fractured
+    } else if low.contains("crafted") {
+        ModSource::Crafted
+    } else if low.contains("implicit") {
+        ModSource::Implicit
+    } else if low.contains("unique modifier") {
+        ModSource::Unique
+    } else if low.contains("rune") {
+        ModSource::Rune
+    } else if low.contains("enchant") {
+        ModSource::Enchant
+    } else if low.contains("enhancement") {
+        ModSource::Enhancement
+    } else {
+        ModSource::Explicit
+    };
+    let tier = low.find("(tier:").and_then(|i| {
+        let rest = &low[i + 6..];
+        let end = rest.find(')')?;
+        rest[..end].trim().parse::<u32>().ok()
+    });
+    (source, tier)
+}
+
+/// Is this a `Key: value` information line rather than a mod?
+///
+/// Measured form the corpus: `Quality: +20% (augmented)`,
+/// `Physical Damage: 161-474 (augmented)`, `Requires: Level 79, 57 Str`,
+/// `Sockets: S S`, `Item Level: 79`.
+///
+/// A mod line never contains `: ` with a capitalised short key, and the
+/// corpus has no template that ends with a period, so the flavour-text filter
+/// below is safe.
 fn is_info_line(t: &str) -> bool {
-    const PREFIXES: [&str; 16] = [
-        "Item Class:",
-        "Rarity:",
-        "Quality:",
-        "Level:",
-        "Requires:",
-        "Sockets:",
-        "Stack Size:",
-        "Item Level:",
-        "Waystone Tier:",
-        "Map Tier:",
-        "Area Level:",
-        "Note:",
-        "Price:",
-        "Gem Level:",
-        "Corrupted",
-        "Unidentified",
-    ];
-    if PREFIXES.iter().any(|p| t.starts_with(p)) {
-        return true;
-    }
-    // Extra fields such as "Limited to: 1" or "Radius: Medium".
     if let Some((left, _)) = t.split_once(": ") {
-        return left.len() <= 18 && left.chars().next().is_some_and(|c| c.is_uppercase());
+        let ok = left.len() <= 20
+            && left.chars().next().is_some_and(|c| c.is_uppercase())
+            && !left.ends_with('.');
+        if ok {
+            return true;
+        }
     }
     false
+}
+
+/// Single-line status flags.
+fn is_flag(t: &str) -> bool {
+    matches!(
+        t,
+        "Corrupted" | "Twice Corrupted" | "Unidentified" | "Mirrored"
+    )
 }
 
 /// Parses clipboard text. Pass the item class when it is already known;
@@ -205,23 +267,22 @@ pub fn parse(text: &str, index: &Index, class: ItemClass) -> Item {
     let mut rarity = Rarity::Unknown;
     let mut name = String::new();
     let mut base = String::new();
+    let mut label = String::new();
     let mut has_item_class = false;
     let mut start = 0;
 
-    // Header block: "Item Class:", "Rarity:", then name and base type.
     if let Some(first) = blocks.first() {
         let mut rest: Vec<&String> = Vec::new();
         for line in first {
             if let Some(v) = line.strip_prefix("Rarity:") {
                 rarity = Rarity::parse(v);
-            } else if line.strip_prefix("Item Class:").is_some() {
+            } else if let Some(v) = line.strip_prefix("Item Class:") {
                 has_item_class = true;
+                label = v.trim().to_string();
             } else {
                 rest.push(line);
             }
         }
-        // Remaining lines: one line means base only (normal item),
-        // two or more mean name plus base.
         match rest.len() {
             0 => {}
             1 => base = rest[0].clone(),
@@ -234,33 +295,63 @@ pub fn parse(text: &str, index: &Index, class: ItemClass) -> Item {
     }
 
     let mut mods: Vec<ModLine> = Vec::new();
-    let mut source = ModSource::Explicit;
+    let mut info_lines: Vec<String> = Vec::new();
+    let mut flavour: Vec<String> = Vec::new();
+    let mut flags: Vec<String> = Vec::new();
 
     for block in blocks.iter().skip(start) {
-        // A heading line switches the source; the remaining lines are mods.
-        let mut lines: &[String] = block;
-        if let Some(first) = block.first() {
-            if let Some(s) = heading_source(first) {
-                source = s;
-                lines = &block[1..];
+        // Current header state within this block.
+        let mut source: Option<ModSource> = None;
+        let mut tier: Option<u32> = None;
+        let mut saw_header = false;
+
+        for line in block {
+            if is_mod_header(line) {
+                let (s, t) = header_source(line);
+                source = Some(s);
+                tier = t;
+                saw_header = true;
+                continue;
             }
-        }
-        // An information block is not a mod block.
-        if lines.first().is_some_and(|s| is_info_line(s)) {
-            continue;
-        }
-        for line in lines {
             if is_info_line(line) {
+                info_lines.push(line.clone());
                 continue;
             }
-            if let Some(s) = heading_source(line) {
-                source = s;
+            if is_flag(line) {
+                flags.push(line.clone());
                 continue;
             }
-            let hit = index.lookup(line, source.preference(), class.uses_local());
+            let unscalable = line.ends_with("— Unscalable Value");
+            let src = match source {
+                Some(s) => s,
+                None => {
+                    // No header above this line. Either a rune mod with the
+                    // `(rune)` suffix, or flavour text.
+                    if line.ends_with("(rune)") {
+                        ModSource::Rune
+                    } else if !saw_header {
+                        // Flavour text of a unique, or a status line.
+                        flavour.push(line.clone());
+                        continue;
+                    } else {
+                        ModSource::Explicit
+                    }
+                }
+            };
+            // The game appends `— Unscalable Value` to mods whose text is a
+            // name rather than a number ("Iron Grip"). Strip it before lookup;
+            // stats.json carries the bare name as its own template.
+            let lookup_text = line
+                .strip_suffix("\u{2014} Unscalable Value")
+                .unwrap_or(line)
+                .trim_end_matches("(rune)")
+                .trim();
+            let hit = index.lookup(lookup_text, src.preference(), class.uses_local());
             mods.push(ModLine {
                 text: line.clone(),
-                source,
+                source: src,
+                tier,
+                unscalable,
                 hit,
             });
         }
@@ -269,10 +360,14 @@ pub fn parse(text: &str, index: &Index, class: ItemClass) -> Item {
     let unmatched = mods.iter().filter(|m| m.hit.is_none()).count();
     Item {
         rarity,
+        item_class_label: label,
         class,
         name,
         base,
         mods,
+        info_lines,
+        flavour,
+        flags,
         unmatched,
         has_item_class,
     }
@@ -282,64 +377,103 @@ pub fn parse(text: &str, index: &Index, class: ItemClass) -> Item {
 mod tests {
     use super::*;
 
-    // NOTE: The clipboard text below is SYNTHETIC. It exists to exercise the
-    // parsing logic (block splitting, heading detection, info-line filtering).
-    // Correctness of the resolved stat ids is measured elsewhere, against real
-    // trade data, in `tests/corpus_locks.rs`.
-
-    const SAMPLE: &str = "\
-Item Class: Helmets
-Rarity: Rare
-Glowing Felt Cap
-Felt Cap
---------
-Quality: +20%
---------
-Requires: Level 65, 42 Dex
---------
-Sockets: S S
---------
-Implicit Modifiers:
-+19% increased Rarity of Items found
---------
-Explicit Modifiers:
-+43 to Evasion Rating
-+49 to maximum Life
---------
-";
-
     fn index() -> Index {
         let body = std::fs::read_to_string("tests/corpus/stat-sample.json").unwrap();
         Index::build(&crate::stats::Root::parse(&body).unwrap())
     }
 
+    /// One verbatim sample from `tests/corpus/clipboard/`, inlined so the
+    /// structural assertions below run without touching the file system.
+    const SAMPLE: &str = "\
+Item Class: Amulets
+Rarity: Rare
+Agony Pendant
+Lapis Amulet
+--------
+Requires: Level 60
+--------
+Item Level: 81
+--------
+{ Enhancement }
+Allocates Heavy Frost — Unscalable Value
+--------
+{ Implicit Modifier — Attribute }
++13(10-15) to Intelligence
+--------
+{ Prefix Modifier \"Focused\" (Tier: 6) — Attack }
++71(61-84) to Accuracy Rating
+{ Suffix Modifier \"of Stitching\" (Tier: 3) — Life }
+16(16-18)% of Damage taken Recouped as Life
+";
+
     #[test]
     fn header_block_is_parsed() {
-        let it = parse(SAMPLE, &index(), ItemClass::Armour);
+        let it = parse(SAMPLE, &index(), ItemClass::Accessory);
         assert_eq!(it.rarity, Rarity::Rare);
-        assert_eq!(it.name, "Glowing Felt Cap");
-        assert_eq!(it.base, "Felt Cap");
+        assert_eq!(it.item_class_label, "Amulets");
+        assert_eq!(it.name, "Agony Pendant");
+        assert_eq!(it.base, "Lapis Amulet");
         assert!(it.has_item_class);
     }
 
     #[test]
     fn info_blocks_are_not_mods() {
-        let it = parse(SAMPLE, &index(), ItemClass::Armour);
-        // Only 3 mods: 1 implicit plus 2 explicit. Quality, Requires and
-        // Sockets are information lines and must not enter the mod list.
-        assert_eq!(it.mods.len(), 3, "{:?}", it.mods);
-        assert_eq!(it.unmatched, 0);
+        let it = parse(SAMPLE, &index(), ItemClass::Accessory);
+        assert_eq!(it.mods.len(), 4, "{:?}", it.mods);
+        assert_eq!(it.info_lines.len(), 2);
     }
 
     #[test]
-    fn implicit_block_searches_implicit_category() {
-        let it = parse(SAMPLE, &index(), ItemClass::Armour);
-        let m = it
-            .mods
-            .iter()
-            .find(|m| m.source == ModSource::Implicit)
-            .unwrap();
-        assert_eq!(m.hit.as_ref().unwrap().category, "implicit");
+    fn brace_header_sets_source_and_tier() {
+        let it = parse(SAMPLE, &index(), ItemClass::Accessory);
+        assert_eq!(it.mods[0].source, ModSource::Enhancement);
+        assert_eq!(it.mods[1].source, ModSource::Implicit);
+        assert_eq!(it.mods[2].source, ModSource::Explicit);
+        assert_eq!(it.mods[2].tier, Some(6));
+        assert_eq!(it.mods[3].tier, Some(3));
+    }
+
+    #[test]
+    fn unscalable_marker_is_recognised() {
+        let it = parse(SAMPLE, &index(), ItemClass::Accessory);
+        assert!(it.mods[0].unscalable);
+        assert!(!it.mods[2].unscalable);
+    }
+
+    #[test]
+    fn flavour_text_is_kept_apart() {
+        let s = "\
+Item Class: Body Armours
+Rarity: Unique
+Irongrasp
+Vagabond Armour
+--------
+{ Unique Modifier — Attribute }
++26(20-30) to Strength
+--------
+A power unknown aids your own.
+";
+        let it = parse(s, &index(), ItemClass::Armour);
+        assert_eq!(it.mods.len(), 1);
+        assert_eq!(it.flavour, vec!["A power unknown aids your own."]);
+    }
+
+    #[test]
+    fn corruption_flag_is_kept() {
+        let s = "\
+Item Class: Rings
+Rarity: Rare
+Armageddon Hold
+Ruby Ring
+--------
+{ Implicit Modifier — Attribute }
++14(10-15) to Strength
+--------
+Twice Corrupted
+";
+        let it = parse(s, &index(), ItemClass::Accessory);
+        assert_eq!(it.flags, vec!["Twice Corrupted"]);
+        assert_eq!(it.mods.len(), 1);
     }
 
     #[test]

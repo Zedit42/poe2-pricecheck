@@ -25,13 +25,17 @@ pub struct Hit {
     pub line: String,
     /// The normalized template that matched.
     pub template: String,
-    /// Numbers extracted from the line, left to right.
+    /// Numbers taken from the line, left to right.
     pub values: Vec<f64>,
     /// The selected entry.
     pub category: String,
     pub stat_id: String,
-    /// This match was only found after appending the `(Local)` suffix.
+    /// This match was only found in the `(Local)` table.
     pub local: bool,
+    /// Match required swapping the game's `reduced` for `increased`.
+    pub reduced_swap: bool,
+    /// Match required singularizing the final word (`Charm Slots`).
+    pub singular: bool,
     /// Same-template candidates other than the selected one (ambiguity).
     pub alternatives: usize,
 }
@@ -50,9 +54,6 @@ impl Index {
     pub fn build(root: &Root) -> Index {
         let mut ix = Index::default();
         for st in root.all_stats() {
-            // Option entries append `|choice` to the id. Such an entry cannot be
-            // searched without a choice value; the base text still goes into the
-            // index so "does this text exist" stays answerable.
             let candidate = Candidate {
                 category: st.category.clone(),
                 stat_id: st.id.clone(),
@@ -91,74 +92,95 @@ impl Index {
     /// `explicit.stat_2144192055` would be wrong. That is why armour and
     /// weapon items try local templates first.
     pub fn lookup(&self, line: &str, preference: &[&str], local_first: bool) -> Option<Hit> {
-        let variants = normalize::variants(line);
         let values = extract_numbers(line);
+        let candidates = normalize::line_candidates(line);
 
-        let mut result = None;
-        if local_first {
-            if self.try_local(&variants, line, &values, preference, &mut result) {
-                return result;
+        // Pass 1: the line as printed. Pass 2: `reduced` swapped for
+        // `increased`. Pass 3: singular form of the final word. Every pass
+        // still respects the local-before-global rule.
+        for (pass, cand) in candidates.iter().enumerate() {
+            let singular = pass > 0;
+            if let Some(hit) = self.attempt(
+                cand,
+                line,
+                &values,
+                preference,
+                local_first,
+                false,
+                singular,
+            ) {
+                return Some(hit);
             }
-            if self.try_global(&variants, line, &values, preference, &mut result) {
-                return result;
+        }
+        for cand in candidates.iter() {
+            if let Some(swapped) = normalize::swap_reduced(cand) {
+                let singular = candidates.iter().position(|c| c == cand).unwrap_or(0) > 0;
+                if let Some(hit) = self.attempt(
+                    &swapped,
+                    line,
+                    &values,
+                    preference,
+                    local_first,
+                    true,
+                    singular,
+                ) {
+                    return Some(hit);
+                }
             }
-        } else if self.try_global(&variants, line, &values, preference, &mut result) {
-            return result;
         }
         None
     }
 
-    fn try_local(
+    #[allow(clippy::too_many_arguments)]
+    fn attempt(
         &self,
-        variants: &[String],
+        cand: &str,
         line: &str,
         values: &[f64],
         preference: &[&str],
-        out: &mut Option<Hit>,
-    ) -> bool {
-        for t in variants {
-            let lt = format!("{t}{LOCAL_SUFFIX}");
-            if let Some((category, stat_id, alternatives)) =
-                self.pick(&self.local_map, &lt, preference)
-            {
-                *out = Some(Hit {
-                    line: line.to_string(),
-                    template: lt,
-                    values: values.to_vec(),
-                    category,
-                    stat_id,
-                    local: true,
-                    alternatives,
-                });
-                return true;
-            }
+        local_first: bool,
+        reduced_swap: bool,
+        singular: bool,
+    ) -> Option<Hit> {
+        let variants = normalize::variants(cand);
+        let mut hit = None;
+        if local_first {
+            hit = self.try_table(&self.local_map, &variants, true, preference);
         }
-        false
+        if hit.is_none() {
+            hit = self.try_table(&self.map, &variants, false, preference);
+        }
+        hit.map(|(template, category, stat_id, local, alternatives)| Hit {
+            line: line.to_string(),
+            template,
+            values: values.to_vec(),
+            category,
+            stat_id,
+            local,
+            reduced_swap,
+            singular,
+            alternatives,
+        })
     }
 
-    fn try_global(
+    fn try_table(
         &self,
+        table: &std::collections::HashMap<String, Vec<Candidate>>,
         variants: &[String],
-        line: &str,
-        values: &[f64],
+        local: bool,
         preference: &[&str],
-        out: &mut Option<Hit>,
-    ) -> bool {
+    ) -> Option<(String, String, String, bool, usize)> {
         for t in variants {
-            if let Some((category, stat_id, alternatives)) = self.pick(&self.map, t, preference) {
-                *out = Some(Hit {
-                    line: line.to_string(),
-                    template: t.clone(),
-                    values: values.to_vec(),
-                    category,
-                    stat_id,
-                    local: false,
-                    alternatives,
-                });
-                return true;
+            let key = if local {
+                format!("{t}{LOCAL_SUFFIX}")
+            } else {
+                t.clone()
+            };
+            if let Some((category, stat_id, alternatives)) = self.pick(table, &key, preference) {
+                return Some((key, category, stat_id, local, alternatives));
             }
         }
-        false
+        None
     }
 
     fn pick(
@@ -181,11 +203,10 @@ impl Index {
     }
 }
 
-/// Extracts the numbers from a line, left to right. Signs are preserved:
-/// "-10% to Fire Resistance" -> [-10.0]. Mapping the game's "reduced" wording
-/// onto "-#% increased" is still open work; here we only keep the raw value.
+/// Extracts the numbers from a line, left to right, after the tier range has
+/// been removed. Signs are preserved: "-10% to Fire Resistance" -> [-10.0].
 pub fn extract_numbers(line: &str) -> Vec<f64> {
-    let cleaned = normalize::strip_markup(line);
+    let cleaned = normalize::strip_roll_ranges(&normalize::strip_markup(line));
     let b: Vec<char> = cleaned.chars().collect();
     let mut out = Vec::new();
     let mut i = 0;

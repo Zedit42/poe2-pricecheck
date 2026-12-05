@@ -1,0 +1,29 @@
+Item Class: Helmets
+Rarity: Unique
+Starkonja's Head
+Leatherbound Hood
+--------
+Quality: +20% (augmented)
+Evasion Rating: 701 (augmented)
+--------
+Requires: Level 50, 71 Dex
+--------
+Sockets: S S 
+--------
+Item Level: 80
+--------
+{ Unique Modifier — Evasion }
+153(100-200)% increased Evasion Rating
+{ Unique Modifier — Attribute }
++35(30-40) to Dexterity
+{ Unique Modifier — Evasion }
+150% increased Global Evasion Rating when on Low Life
+{ Unique Modifier }
+15% of Damage from Hits is taken from your Damageable Companion's Life before you
+{ Unique Modifier — Critical }
+18(15-25)% increased Critical Hit Chance
+--------
+There was no hero made out of Starkonja's death,
+but merely a long sleep made eternal.
+--------
+Corrupted
