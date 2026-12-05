@@ -1,0 +1,25 @@
+# poe2-pricecheck ornek yapilandirma.
+# Bu dosyayi `config.toml` olarak kopyalayin. `config.toml` .gitignore icindedir,
+# boylece kisisel bilgi (iletisim adresi, lig adi) repoya girmez.
+
+[hotkey]
+# Simdilik tek tus. Modifier destegi Faz 2 sonrasinda eklenecek.
+key = "."
+
+[league]
+# Gecerli PoE2 ligleri /api/trade2/data/leagues ile dogrulanmali.
+# Ornek: "Standard", "HC Standard", "Runes of Aldur", "HC Runes of Aldur"
+name = "Standard"
+
+[api]
+# GGG, trade API kullanan uygulamalarda User-Agent icinde uygulama adi ve
+# iletisim bilgisi istiyor. Kendi adresinizi yazin.
+user_agent = "poe2-pricecheck/0.1 (contact: you@example.com)"
+
+[cache]
+# trade2/data/* dosyalari icin yenileme suresi (saat).
+ttl_hours = 24
+
+[overlay]
+width = 520
+height = 640

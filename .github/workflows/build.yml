@@ -1,0 +1,53 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    name: windows-latest / build + test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust surumunu kur
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Cargo onbellegi
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: windows
+
+      - name: Bicim denetimi
+        run: cargo fmt --check
+
+      - name: Clippy (uyari = hata)
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Testler
+        run: cargo test --all-targets
+
+      - name: Release derlemesi
+        run: cargo build --release --locked
+
+      - name: Binary boyutu
+        shell: pwsh
+        run: |
+          $exe = "target/release/poe2-pricecheck.exe"
+          if (-not (Test-Path $exe)) { throw "binary yok: $exe" }
+          $mb = [math]::Round((Get-Item $exe).Length / 1MB, 2)
+          Write-Output "boyut: $mb MB"
+          "BOYUT_MB=$mb" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Artifact yukle
+        uses: actions/upload-artifact@v4
+        with:
+          name: poe2-pricecheck-windows-x86_64
+          path: target/release/poe2-pricecheck.exe
+          if-no-files-found: error
+          retention-days: 30
