@@ -5,17 +5,15 @@
 //! edildi; henuz cagrilmadiklari icin `dead_code` uyarisi veriyorlar.
 #![allow(dead_code)]
 
-mod cache;
-mod config;
-mod error;
-mod ratelimit;
-mod stats;
-
 mod gui;
-mod http;
 
-use cache::{Cache, NAMES};
-use error::Result;
+use poe2_pricecheck_lib::cache::{self, Cache, NAMES};
+use poe2_pricecheck_lib::config;
+use poe2_pricecheck_lib::error::Result;
+use poe2_pricecheck_lib::http;
+use poe2_pricecheck_lib::index::Indeks;
+use poe2_pricecheck_lib::parser::{self, ItemSinifi};
+use poe2_pricecheck_lib::stats;
 
 fn usage() -> ! {
     eprintln!(
@@ -26,7 +24,9 @@ fn usage() -> ! {
            poe2-pricecheck data --refresh    uc veri dosyasini indir ve onbellekle\n\
            poe2-pricecheck data --check      onbellegi ayristirip dogrula\n\
            poe2-pricecheck gui               bos pencereyi ac (artifact kaniti)\n\
-           poe2-pricecheck stats --say       stats.json sayim raporu\n",
+           poe2-pricecheck stats --say       stats.json sayim raporu\n\
+           poe2-pricecheck parse <dosya>     pano metnini ayristir (Faz 1)\n\
+           poe2-pricecheck parse -           pano metnini stdin'den oku\n",
         env!("CARGO_PKG_VERSION")
     );
     std::process::exit(2)
@@ -133,6 +133,60 @@ fn cmd_stats_say(c: &Cache) -> Result<()> {
     Ok(())
 }
 
+/// Faz 1: pano metnini ayristirip her mod satirini stats.json'da arar.
+///
+/// Cikti bilerek satir satir: hangi satir hangi stat id'ye gitti, hangisi
+/// gidemedi. Eslesmeyen satir sayisi kalite olcutu.
+fn cmd_parse(c: &Cache, dosya: &str) -> Result<()> {
+    let metin = if dosya == "-" {
+        let mut s = String::new();
+        use std::io::Read;
+        std::io::stdin().read_to_string(&mut s)?;
+        s
+    } else {
+        std::fs::read_to_string(dosya)?
+    };
+
+    let body = c.read("stats")?;
+    let root = stats::Root::cozle(&body)?;
+    let ix = Indeks::kur(&root);
+
+    // Base type'i bilmeden sinif belirlenemez. Ilk gecis Bilinmiyor ile
+    // yapilir, base type bulunur, ikinci gecis dogru sinifla tekrarlanir.
+    let ilk = parser::ayristir(&metin, &ix, ItemSinifi::Diger);
+    let sinif = poe2_pricecheck_lib::sinif::base_sinifi(&ilk.base);
+    let item = if sinif.local_kullanir() {
+        parser::ayristir(&metin, &ix, sinif)
+    } else {
+        ilk
+    };
+
+    println!("rarity : {:?}", item.rarity);
+    println!("ad     : {}", item.ad);
+    println!("base   : {}  (sinif: {:?})", item.base, item.sinif);
+    println!(
+        "mod    : {} satir, {} eslesmeyen\n",
+        item.modlar.len(),
+        item.eslesmeyen
+    );
+    for m in &item.modlar {
+        match &m.vurus {
+            Some(v) => println!(
+                "  [{:<10?}] {:<16} {:<9} {:?}  <- {}",
+                m.kaynak, v.stat_id, v.kategori, v.degerler, m.metin
+            ),
+            None => println!("  [{:<10?}] {:>37}  <- {}", m.kaynak, "ESLESMEDI", m.metin),
+        }
+    }
+    if item.eslesmeyen > 0 {
+        println!(
+            "\n{} satir eslesmedi (parser iyilestirme adayi)",
+            item.eslesmeyen
+        );
+    }
+    Ok(())
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     // `gui` tek argumanla calisir, digerleri iki arguman ister.
@@ -174,6 +228,15 @@ fn main() {
             "--say" => cmd_stats_say(&cache),
             _ => usage(),
         };
+        if let Err(e) = r {
+            eprintln!("hata: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
+
+    if args[0] == "parse" {
+        let r = cmd_parse(&cache, &args[1]);
         if let Err(e) = r {
             eprintln!("hata: {e}");
             std::process::exit(1);

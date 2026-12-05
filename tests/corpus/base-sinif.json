@@ -1,0 +1,9 @@
+{
+ "kaynak": "trade2/data/items (olculdu) + korpus baseTypelari",
+ "base_sinif": {
+  "Crude Bow": "weapon",
+  "Felt Cap": "armour",
+  "Gold Amulet": "accessory",
+  "Waystone (Tier 1)": "map"
+ }
+}

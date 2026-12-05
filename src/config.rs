@@ -41,7 +41,7 @@ fn get_u64(doc: &toml::Value, sec: &str, key: &str) -> Option<u64> {
 }
 
 impl Config {
-    pub fn from_str(src: &str) -> Result<Config> {
+    pub fn ayristir(src: &str) -> Result<Config> {
         let doc: toml::Value = src
             .parse()
             .map_err(|e: toml::de::Error| Error::Toml(e.to_string()))?;
@@ -119,7 +119,7 @@ pub fn load() -> Result<Config> {
     for p in config_paths() {
         if p.exists() {
             let src = std::fs::read_to_string(&p)?;
-            return Config::from_str(&src);
+            return Config::ayristir(&src);
         }
     }
     Ok(Config::default())
@@ -127,7 +127,7 @@ pub fn load() -> Result<Config> {
 
 pub fn load_from(p: &Path) -> Result<Config> {
     let src = std::fs::read_to_string(p)?;
-    Config::from_str(&src)
+    Config::ayristir(&src)
 }
 
 #[cfg(test)]
@@ -137,7 +137,7 @@ mod tests {
     #[test]
     fn ornek_config_gecerli() {
         let src = include_str!("../config.example.toml");
-        let cfg = Config::from_str(src).expect("ornek config ayrisabilmeli");
+        let cfg = Config::ayristir(src).expect("ornek config ayrisabilmeli");
         assert_eq!(cfg.hotkey, ".");
         assert_eq!(cfg.league, "Standard");
         assert_eq!(cfg.ttl_hours, 24);
@@ -146,32 +146,32 @@ mod tests {
 
     #[test]
     fn varsayilanlar_kullanilir() {
-        let cfg = Config::from_str("").unwrap();
+        let cfg = Config::ayristir("").unwrap();
         assert_eq!(cfg.hotkey, ".");
         assert_eq!(cfg.league, "Standard");
     }
 
     #[test]
     fn bos_hotkey_reddedilir() {
-        let err = Config::from_str("[hotkey]\nkey = \"\"").unwrap_err();
+        let err = Config::ayristir("[hotkey]\nkey = \"\"").unwrap_err();
         assert!(format!("{err}").contains("hotkey.key"));
     }
 
     #[test]
     fn temas_bilgisi_olmayan_user_agent_reddedilir() {
-        let err = Config::from_str("[api]\nuser_agent = \"birsey\"").unwrap_err();
+        let err = Config::ayristir("[api]\nuser_agent = \"birsey\"").unwrap_err();
         assert!(format!("{err}").contains("contact:"));
     }
 
     #[test]
     fn lig_yolu_kodlanir() {
-        let cfg = Config::from_str("[league]\nname = \"HC Standard\"").unwrap();
+        let cfg = Config::ayristir("[league]\nname = \"HC Standard\"").unwrap();
         let p = cfg.search_path();
         assert!(p.ends_with("/HC%20Standard"), "yol: {p}");
     }
 
     #[test]
     fn bozuk_toml_hata_doner() {
-        assert!(Config::from_str("[[[").is_err());
+        assert!(Config::ayristir("[[[").is_err());
     }
 }

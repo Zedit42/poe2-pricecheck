@@ -25,6 +25,10 @@ pub struct Stat {
     pub text: String,
     #[serde(rename = "type", default)]
     pub tur: String,
+    /// Ust kategorinin `id`'si (explicit, implicit, rune, ...). JSON'da yok;
+    /// `cozle` sirasinda doldurulur. Arama indeksi ve tercih sirasi bunu kullanir.
+    #[serde(skip)]
+    pub kategori: String,
 }
 
 impl Stat {
@@ -51,7 +55,14 @@ impl Stat {
 
 impl Root {
     pub fn cozle(body: &str) -> crate::error::Result<Self> {
-        Ok(serde_json::from_str(body)?)
+        let mut root: Root = serde_json::from_str(body)?;
+        for k in root.result.iter_mut() {
+            let kid = k.id.clone();
+            for e in k.entries.iter_mut() {
+                e.kategori = kid.clone();
+            }
+        }
+        Ok(root)
     }
 
     pub fn tum_statlar(&self) -> impl Iterator<Item = &Stat> {
@@ -155,6 +166,7 @@ mod tests {
             id: "explicit.stat_9".into(),
             text: "a | b".into(),
             tur: "explicit".into(),
+            kategori: "explicit".into(),
         };
         assert_eq!(kopya.option(), None);
         kopya.id = "explicit.stat_9|7".into();

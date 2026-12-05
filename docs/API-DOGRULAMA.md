@@ -160,3 +160,100 @@ Kategori dağılımı:
 Ayrica: `#` hic icermeyen 4126 sabit entry var (ornek:
 "Monsters are Armoured"). Bunlar icin deger cikarimi yapilmaz, yalnizca
 varlik eslesmesi aranir.
+
+## Arama filtresi yerlesimi (olculdu, 2026-12-06)
+
+Iki deneme yapildi, ikisi de gercek yanitla:
+
+| gonderilen | sonuc |
+|---|---|
+| `{"query":{"rarity":"rare","type":"Gold Amulet"}}` | **400** `Unknown or invalid top-level filter: rarity` |
+| `{"query":{"type":"Gold Amulet","filters":{"type_filters":{"filters":{"rarity":{"option":"rare"}}}}}}` | **200** `total 816` |
+
+Yani `rarity` ust duzey alan degil, `filters.type_filters.filters.rarity.option`
+altinda ve deger bir **secim** (`{"option":"rare"}`), duz string degil.
+Bos `filters: {}`, `{"type_filters":{}}`, `{"type_filters":{"filters":{}}}`
+uclu de **200** donuyor: filtre bloklari opsiyonel.
+
+`"Expert Dualstring Bow"` -> **400** `Unknown item base type`. Bu base type
+PoE2'de yok; base type listesi `data/items` icinden alinmali, elle
+yazilmamali.
+
+## Unique arama bicimi (olculdu)
+
+```
+{"query":{"status":{"option":"online"},"name":"Goldrim"}}   -> 200, total 23
+```
+
+`name` alani unique item adiyla eslesir. Yanit item'i:
+
+```
+name     = "Goldrim"
+typeLine = "Goldrim"
+baseType = "Felt Cap"
+rarity   = "Unique"
+frameTypeId = "Unique"
+```
+
+Yani **unique adi `trade2/data/items` dosyasinda yok** (o dosya yalnizca
+base type listeler) ama arama `name` alaniyla calisiyor. Unique isimleri
+icin ayri bir liste gerekmiyor; kullanici panodan kopyaladigi item'in
+`name` satirini kullanir.
+
+Magic item'da `name` bos, `typeLine` "Glowing Gold Amulet of Reprieve",
+`baseType` "Gold Amulet". Rare'de `name` dolu, `typeLine` de dolu ama
+`baseType` her zaman gercek base.
+
+## Mod description bicimi (olculdu, 105 mod satiri)
+
+Canli `fetch` yanitlarindan toplanan 105 mod satirinin:
+
+- **90'i kose parantez iceriyor**: `+74 to [Accuracy|Accuracy] Rating`
+- **64'u `|` iceriyor**: `[ItemRarity|Rarity of Items]`
+- `[X|Y]` biciminde **sag taraf gorunen metin**, sol taraf dahili anahtar.
+  Karsilastirma icin sag taraf kullanilmali.
+- `[X]` biciminde (`[Armour]`, `[Evasion]`) tek parca var, dogrudan X.
+- Sayilar isaretli geliyor: `+74`, `-10`, `12%`.
+- `hash` alani `stat.explicit.stat_803737631` biciminde; stats.json id'si
+  ise `explicit.stat_803737631`. Yani `stat.` onekini atmak gerekir.
+
+### Eslesme olcumu
+
+Yukaridaki 105 satirin 89'u benzersiz. Bu 89 satirin tamami, soyle bir
+normalizasyonla stats.json'da dogru id'ye cozuluyor (**89/89**):
+
+1. Kose parantez temizligi: `[A|B]` -> `B`, `[A]` -> `A`
+2. Sayilari `#` yap, **iki varyant**: imzali (`+30%` -> `+#%`) ve imzasiz
+   (`+30%` -> `#%`)
+3. Stats.json'da hem `+#% ...` hem `# ...` bicimi var: 276 sablon `+` ile
+   basliyor, **0 sablon `-` ile basliyor**
+4. `(Local)` eki: 40 sablonun metni `" (Local)"` ile bitiyor. Ayni metnin
+   global hali de var. Ayrim item sinifindan gelir.
+
+### (Local) ayrimi nicin zorunlu
+
+Ayni satir iki farkli id'ye cikabilir:
+
+```
++43 to Evasion Rating          -> explicit.stat_2144192055  (global)
++43 to Evasion Rating (Local)  -> explicit.stat_53045048    (local, armour/weapon)
+```
+
+`Felt Cap` (armour) uzerindeki dogru id **53045048**. Olculdu: korpustaki
+89 satirin 9'u yalnizca `(Local)` ekiyle dogru sonucu veriyor.
+
+`trade2/data/items` dosyasi base type -> kategori eslemesini verir:
+`Felt Cap` -> armour, `Crude Bow` -> weapon, `Gold Amulet` -> accessory,
+`Waystone (Tier 1)` -> map. Pano metni base type'i verir, kategoriyi vermez.
+
+## Fetch hash siniri (olculdu)
+
+| hash sayisi | HTTP | sonuc |
+|---|---|---|
+| 10 | 200 | 10 sonuc |
+| 11 | **400** | `{"error":{"code":2,"message":"Invalid query"}}` |
+
+11 hash gonderildiginde istek **kismen islenmiyor, tamamen reddediliyor**.
+`src/fetch.rs` bu siniri sabit tutar (`AZAMI_HASH = 10`) ve bolme yapar;
+bir test tum dilimlerin siniri asmadigini, bir digeri 11 hash icin URL
+uretilmedigini dogrular.

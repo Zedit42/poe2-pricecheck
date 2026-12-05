@@ -1,0 +1,254 @@
+{
+ "kaynak": "trade2/data/stats kirpilmis (olculmus, 2026-12-06)",
+ "result": [
+  {
+   "id": "explicit",
+   "label": "Explicit",
+   "entries": [
+    {
+     "id": "explicit.stat_1050105434",
+     "text": "# to maximum Mana",
+     "type": "explicit"
+    },
+    {
+     "id": "explicit.stat_3299347043",
+     "text": "# to maximum Life",
+     "type": "explicit"
+    },
+    {
+     "id": "explicit.stat_4220027924",
+     "text": "#% to Cold Resistance",
+     "type": "explicit"
+    },
+    {
+     "id": "explicit.stat_3372524247",
+     "text": "#% to Fire Resistance",
+     "type": "explicit"
+    },
+    {
+     "id": "explicit.stat_1671376347",
+     "text": "#% to Lightning Resistance",
+     "type": "explicit"
+    },
+    {
+     "id": "explicit.stat_328541901",
+     "text": "# to Intelligence",
+     "type": "explicit"
+    },
+    {
+     "id": "explicit.stat_3917489142",
+     "text": "#% increased Rarity of Items found",
+     "type": "explicit"
+    },
+    {
+     "id": "explicit.stat_3261801346",
+     "text": "# to Dexterity",
+     "type": "explicit"
+    },
+    {
+     "id": "explicit.stat_4080418644",
+     "text": "# to Strength",
+     "type": "explicit"
+    },
+    {
+     "id": "explicit.stat_789117908",
+     "text": "#% increased Mana Regeneration Rate",
+     "type": "explicit"
+    },
+    {
+     "id": "explicit.stat_3325883026",
+     "text": "# Life Regeneration per second",
+     "type": "explicit"
+    },
+    {
+     "id": "explicit.stat_803737631",
+     "text": "# to Accuracy Rating",
+     "type": "explicit"
+    },
+    {
+     "id": "explicit.stat_2974417149",
+     "text": "#% increased Spell Damage",
+     "type": "explicit"
+    },
+    {
+     "id": "explicit.stat_2891184298",
+     "text": "#% increased Cast Speed",
+     "type": "explicit"
+    },
+    {
+     "id": "explicit.stat_2901986750",
+     "text": "#% to all Elemental Resistances",
+     "type": "explicit"
+    },
+    {
+     "id": "explicit.stat_2482852589",
+     "text": "#% increased maximum Energy Shield",
+     "type": "explicit"
+    },
+    {
+     "id": "explicit.stat_53045048",
+     "text": "# to Evasion Rating (Local)",
+     "type": "explicit"
+    },
+    {
+     "id": "explicit.stat_2144192055",
+     "text": "# to Evasion Rating",
+     "type": "explicit"
+    },
+    {
+     "id": "explicit.stat_587431675",
+     "text": "#% increased Critical Hit Chance",
+     "type": "explicit"
+    },
+    {
+     "id": "explicit.stat_2106365538",
+     "text": "#% increased Evasion Rating",
+     "type": "explicit"
+    },
+    {
+     "id": "explicit.stat_1379411836",
+     "text": "# to all Attributes",
+     "type": "explicit"
+    },
+    {
+     "id": "explicit.stat_2866361420",
+     "text": "#% increased Armour",
+     "type": "explicit"
+    },
+    {
+     "id": "explicit.stat_3556824919",
+     "text": "#% increased Critical Damage Bonus",
+     "type": "explicit"
+    },
+    {
+     "id": "explicit.stat_1444556985",
+     "text": "#% of Damage taken Recouped as Life",
+     "type": "explicit"
+    },
+    {
+     "id": "explicit.stat_472520716",
+     "text": "#% of Damage taken Recouped as Mana",
+     "type": "explicit"
+    },
+    {
+     "id": "explicit.stat_1054098949",
+     "text": "+#% Monster Elemental Resistances",
+     "type": "explicit"
+    },
+    {
+     "id": "explicit.stat_115425161",
+     "text": "Monsters have #% increased Stun Buildup",
+     "type": "explicit"
+    },
+    {
+     "id": "explicit.stat_4101943684",
+     "text": "Monsters have #% increased Stun Threshold",
+     "type": "explicit"
+    },
+    {
+     "id": "explicit.stat_1994551050",
+     "text": "Monsters have #% increased Ailment Threshold",
+     "type": "explicit"
+    },
+    {
+     "id": "explicit.stat_2539290279",
+     "text": "Monsters are Armoured",
+     "type": "explicit"
+    },
+    {
+     "id": "explicit.stat_3477720557",
+     "text": "Area has patches of Shocked Ground",
+     "type": "explicit"
+    },
+    {
+     "id": "explicit.stat_798469000",
+     "text": "#% increased amount of Rare Chests",
+     "type": "explicit"
+    },
+    {
+     "id": "explicit.stat_1200678966",
+     "text": "#% increased bonuses gained from Equipped Quiver",
+     "type": "explicit"
+    },
+    {
+     "id": "explicit.stat_3240183538",
+     "text": "Area contains an additional Strongbox",
+     "type": "explicit"
+    },
+    {
+     "id": "explicit.stat_3240183538",
+     "text": "Map contains # additional Strongboxes",
+     "type": "explicit"
+    },
+    {
+     "id": "explicit.stat_1689473577",
+     "text": "Area contains # additional packs of Transcended Monsters",
+     "type": "explicit"
+    },
+    {
+     "id": "explicit.stat_3891355829|1",
+     "text": "Upgrades Radius to Medium",
+     "type": "explicit"
+    },
+    {
+     "id": "explicit.stat_603021645",
+     "text": "When a Party Member in your Presence Casts a Spell, you\nSacrifice #% of Mana and they Leech that Mana",
+     "type": "explicit"
+    }
+   ]
+  },
+  {
+   "id": "implicit",
+   "label": "Implicit",
+   "entries": [
+    {
+     "id": "implicit.stat_3917489142",
+     "text": "#% increased Rarity of Items found",
+     "type": "implicit"
+    },
+    {
+     "id": "implicit.stat_1574531783",
+     "text": "Culling Strike (Local)",
+     "type": "implicit"
+    }
+   ]
+  },
+  {
+   "id": "enchant",
+   "label": "Enchant",
+   "entries": [
+    {
+     "id": "enchant.stat_44972811",
+     "text": "#% increased Life Regeneration rate",
+     "type": "enchant"
+    }
+   ]
+  },
+  {
+   "id": "rune",
+   "label": "Augment",
+   "entries": [
+    {
+     "id": "rune.stat_2926029365",
+     "text": "Bonded: # to maximum Mana",
+     "type": "augment"
+    },
+    {
+     "id": "rune.stat_2280525771",
+     "text": "Bonded: # to maximum Life",
+     "type": "augment"
+    },
+    {
+     "id": "rune.stat_3523867985",
+     "text": "#% increased Armour, Evasion and Energy Shield",
+     "type": "augment"
+    },
+    {
+     "id": "rune.stat_387439868",
+     "text": "#% increased Elemental Damage with Attacks",
+     "type": "augment"
+    }
+   ]
+  }
+ ]
+}

@@ -1,0 +1,719 @@
+{
+ "kaynak": "trade2/fetch canli yanitlari, 2026-12-06",
+ "not": "olculmus veri; uydurma yok",
+ "adet": 89,
+ "modlar": [
+  {
+   "description": "152% increased bonuses gained from Equipped [Quiver]",
+   "hash": "explicit.stat_1200678966",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Crude Bow",
+   "rarity": "Unique"
+  },
+  {
+   "description": "194% increased bonuses gained from Equipped [Quiver]",
+   "hash": "explicit.stat_1200678966",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Crude Bow",
+   "rarity": "Unique"
+  },
+  {
+   "description": "188% increased bonuses gained from Equipped [Quiver]",
+   "hash": "explicit.stat_1200678966",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Crude Bow",
+   "rarity": "Unique"
+  },
+  {
+   "description": "195% increased bonuses gained from Equipped [Quiver]",
+   "hash": "explicit.stat_1200678966",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Crude Bow",
+   "rarity": "Unique"
+  },
+  {
+   "description": "222% increased bonuses gained from Equipped [Quiver]",
+   "hash": "explicit.stat_1200678966",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Crude Bow",
+   "rarity": "Unique"
+  },
+  {
+   "description": "80% increased [ElementalDamage|Elemental] Damage with [Attack|Attacks]",
+   "hash": "rune.stat_387439868",
+   "kategori": "rune",
+   "blok": "runeMods",
+   "baseType": "Crude Bow",
+   "rarity": "Unique"
+  },
+  {
+   "description": "231% increased bonuses gained from Equipped [Quiver]",
+   "hash": "explicit.stat_1200678966",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Crude Bow",
+   "rarity": "Unique"
+  },
+  {
+   "description": "201% increased bonuses gained from Equipped [Quiver]",
+   "hash": "explicit.stat_1200678966",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Crude Bow",
+   "rarity": "Unique"
+  },
+  {
+   "description": "233% increased bonuses gained from Equipped [Quiver]",
+   "hash": "explicit.stat_1200678966",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Crude Bow",
+   "rarity": "Unique"
+  },
+  {
+   "description": "240% increased bonuses gained from Equipped [Quiver]",
+   "hash": "explicit.stat_1200678966",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Crude Bow",
+   "rarity": "Unique"
+  },
+  {
+   "description": "+43 to [Evasion] Rating",
+   "hash": "explicit.stat_53045048",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Felt Cap",
+   "rarity": "Unique"
+  },
+  {
+   "description": "10% increased [ItemRarity|Rarity of Items] found",
+   "hash": "explicit.stat_3917489142",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Felt Cap",
+   "rarity": "Unique"
+  },
+  {
+   "description": "+35% to all [ElementalDamage|Elemental] [Resistances]",
+   "hash": "explicit.stat_2901986750",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Felt Cap",
+   "rarity": "Unique"
+  },
+  {
+   "description": "+50 to [Evasion] Rating",
+   "hash": "explicit.stat_53045048",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Felt Cap",
+   "rarity": "Unique"
+  },
+  {
+   "description": "+34% to all [ElementalDamage|Elemental] [Resistances]",
+   "hash": "explicit.stat_2901986750",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Felt Cap",
+   "rarity": "Unique"
+  },
+  {
+   "description": "+35 to [Evasion] Rating",
+   "hash": "explicit.stat_53045048",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Felt Cap",
+   "rarity": "Unique"
+  },
+  {
+   "description": "+29% to all [ElementalDamage|Elemental] [Resistances]",
+   "hash": "explicit.stat_2901986750",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Felt Cap",
+   "rarity": "Unique"
+  },
+  {
+   "description": "+42 to [Evasion] Rating",
+   "hash": "explicit.stat_53045048",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Felt Cap",
+   "rarity": "Unique"
+  },
+  {
+   "description": "+28% to all [ElementalDamage|Elemental] [Resistances]",
+   "hash": "explicit.stat_2901986750",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Felt Cap",
+   "rarity": "Unique"
+  },
+  {
+   "description": "+25% to all [ElementalDamage|Elemental] [Resistances]",
+   "hash": "explicit.stat_2901986750",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Felt Cap",
+   "rarity": "Unique"
+  },
+  {
+   "description": "+37 to [Evasion] Rating",
+   "hash": "explicit.stat_53045048",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Felt Cap",
+   "rarity": "Unique"
+  },
+  {
+   "description": "+26% to all [ElementalDamage|Elemental] [Resistances]",
+   "hash": "explicit.stat_2901986750",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Felt Cap",
+   "rarity": "Unique"
+  },
+  {
+   "description": "+52 to [Evasion] Rating",
+   "hash": "explicit.stat_53045048",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Felt Cap",
+   "rarity": "Unique"
+  },
+  {
+   "description": "11% increased [ItemRarity|Rarity of Items] found",
+   "hash": "explicit.stat_3917489142",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Felt Cap",
+   "rarity": "Unique"
+  },
+  {
+   "description": "+24% to all [ElementalDamage|Elemental] [Resistances]",
+   "hash": "explicit.stat_2901986750",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Felt Cap",
+   "rarity": "Unique"
+  },
+  {
+   "description": "16% increased [Armour|Armour], [Evasion|Evasion] and [EnergyShield|Energy Shield]",
+   "hash": "rune.stat_3523867985",
+   "kategori": "rune",
+   "blok": "runeMods",
+   "baseType": "Felt Cap",
+   "rarity": "Unique"
+  },
+  {
+   "description": "[ShamanOnlyMods|Bonded]: +20 to maximum Life",
+   "hash": "rune.stat_2280525771",
+   "kategori": "rune",
+   "blok": "runeMods",
+   "baseType": "Felt Cap",
+   "rarity": "Unique"
+  },
+  {
+   "description": "[ShamanOnlyMods|Bonded]: +20 to maximum Mana",
+   "hash": "rune.stat_2926029365",
+   "kategori": "rune",
+   "blok": "runeMods",
+   "baseType": "Felt Cap",
+   "rarity": "Unique"
+  },
+  {
+   "description": "+49 to [Evasion] Rating",
+   "hash": "explicit.stat_53045048",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Felt Cap",
+   "rarity": "Unique"
+  },
+  {
+   "description": "15% increased Life Regeneration rate",
+   "hash": "enchant.stat_44972811",
+   "kategori": "enchant",
+   "blok": "enchantMods",
+   "baseType": "Felt Cap",
+   "rarity": "Unique"
+  },
+  {
+   "description": "+39 to [Evasion] Rating",
+   "hash": "explicit.stat_53045048",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Felt Cap",
+   "rarity": "Unique"
+  },
+  {
+   "description": "+33% to all [ElementalDamage|Elemental] [Resistances]",
+   "hash": "explicit.stat_2901986750",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Felt Cap",
+   "rarity": "Unique"
+  },
+  {
+   "description": "+33 to [Evasion] Rating",
+   "hash": "explicit.stat_53045048",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Felt Cap",
+   "rarity": "Unique"
+  },
+  {
+   "description": "+32% to all [ElementalDamage|Elemental] [Resistances]",
+   "hash": "explicit.stat_2901986750",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Felt Cap",
+   "rarity": "Unique"
+  },
+  {
+   "description": "22% increased [Armour]",
+   "hash": "explicit.stat_2866361420",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Gold Amulet",
+   "rarity": "Rare"
+  },
+  {
+   "description": "33% increased [Evasion|Evasion Rating]",
+   "hash": "explicit.stat_2106365538",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Gold Amulet",
+   "rarity": "Rare"
+  },
+  {
+   "description": "14% increased maximum [EnergyShield|Energy Shield]",
+   "hash": "explicit.stat_2482852589",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Gold Amulet",
+   "rarity": "Rare"
+  },
+  {
+   "description": "26% increased Cast Speed",
+   "hash": "explicit.stat_2891184298",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Gold Amulet",
+   "rarity": "Rare"
+  },
+  {
+   "description": "14% increased [ItemRarity|Rarity of Items] found",
+   "hash": "implicit.stat_3917489142",
+   "kategori": "implicit",
+   "blok": "implicitMods",
+   "baseType": "Gold Amulet",
+   "rarity": "Rare"
+  },
+  {
+   "description": "+128 to [Accuracy|Accuracy] Rating",
+   "hash": "explicit.stat_803737631",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Gold Amulet",
+   "rarity": "Rare"
+  },
+  {
+   "description": "35% increased [Armour]",
+   "hash": "explicit.stat_2866361420",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Gold Amulet",
+   "rarity": "Rare"
+  },
+  {
+   "description": "44% increased [Evasion|Evasion Rating]",
+   "hash": "explicit.stat_2106365538",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Gold Amulet",
+   "rarity": "Rare"
+  },
+  {
+   "description": "+6 to [Strength|Strength]",
+   "hash": "explicit.stat_4080418644",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Gold Amulet",
+   "rarity": "Rare"
+  },
+  {
+   "description": "17% increased [ItemRarity|Rarity of Items] found",
+   "hash": "implicit.stat_3917489142",
+   "kategori": "implicit",
+   "blok": "implicitMods",
+   "baseType": "Gold Amulet",
+   "rarity": "Rare"
+  },
+  {
+   "description": "+438 to [Accuracy|Accuracy] Rating",
+   "hash": "explicit.stat_803737631",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Gold Amulet",
+   "rarity": "Rare"
+  },
+  {
+   "description": "+69 to maximum Life",
+   "hash": "explicit.stat_3299347043",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Gold Amulet",
+   "rarity": "Rare"
+  },
+  {
+   "description": "+64 to maximum Mana",
+   "hash": "explicit.stat_1050105434",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Gold Amulet",
+   "rarity": "Rare"
+  },
+  {
+   "description": "16% increased [CriticalDamageBonus|Critical Damage Bonus]",
+   "hash": "explicit.stat_3556824919",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Gold Amulet",
+   "rarity": "Rare"
+  },
+  {
+   "description": "+21% to [Resistances|Cold Resistance]",
+   "hash": "explicit.stat_4220027924",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Gold Amulet",
+   "rarity": "Rare"
+  },
+  {
+   "description": "34% increased Mana Regeneration Rate",
+   "hash": "explicit.stat_789117908",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Gold Amulet",
+   "rarity": "Rare"
+  },
+  {
+   "description": "13% increased [ItemRarity|Rarity of Items] found",
+   "hash": "implicit.stat_3917489142",
+   "kategori": "implicit",
+   "blok": "implicitMods",
+   "baseType": "Gold Amulet",
+   "rarity": "Rare"
+  },
+  {
+   "description": "23% increased [Spell] Damage",
+   "hash": "explicit.stat_2974417149",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Gold Amulet",
+   "rarity": "Rare"
+  },
+  {
+   "description": "+10 to maximum Mana",
+   "hash": "explicit.stat_1050105434",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Gold Amulet",
+   "rarity": "Rare"
+  },
+  {
+   "description": "+13% to [Resistances|Fire Resistance]",
+   "hash": "explicit.stat_3372524247",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Gold Amulet",
+   "rarity": "Rare"
+  },
+  {
+   "description": "+36% to [Resistances|Cold Resistance]",
+   "hash": "explicit.stat_4220027924",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Gold Amulet",
+   "rarity": "Rare"
+  },
+  {
+   "description": "16% increased [ItemRarity|Rarity of Items] found",
+   "hash": "implicit.stat_3917489142",
+   "kategori": "implicit",
+   "blok": "implicitMods",
+   "baseType": "Gold Amulet",
+   "rarity": "Rare"
+  },
+  {
+   "description": "+74 to [Accuracy|Accuracy] Rating",
+   "hash": "explicit.stat_803737631",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Gold Amulet",
+   "rarity": "Rare"
+  },
+  {
+   "description": "+6 to all [Attributes|Attributes]",
+   "hash": "explicit.stat_1379411836",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Gold Amulet",
+   "rarity": "Rare"
+  },
+  {
+   "description": "+28 to [Intelligence|Intelligence]",
+   "hash": "explicit.stat_328541901",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Gold Amulet",
+   "rarity": "Rare"
+  },
+  {
+   "description": "+40% to [Resistances|Cold Resistance]",
+   "hash": "explicit.stat_4220027924",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Gold Amulet",
+   "rarity": "Rare"
+  },
+  {
+   "description": "32% increased [Armour]",
+   "hash": "explicit.stat_2866361420",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Gold Amulet",
+   "rarity": "Rare"
+  },
+  {
+   "description": "21% increased maximum [EnergyShield|Energy Shield]",
+   "hash": "explicit.stat_2482852589",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Gold Amulet",
+   "rarity": "Rare"
+  },
+  {
+   "description": "16% of Damage taken [Recoup|Recouped] as Life",
+   "hash": "explicit.stat_1444556985",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Gold Amulet",
+   "rarity": "Rare"
+  },
+  {
+   "description": "+62 to maximum Mana",
+   "hash": "explicit.stat_1050105434",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Gold Amulet",
+   "rarity": "Rare"
+  },
+  {
+   "description": "+21 to [Dexterity|Dexterity]",
+   "hash": "explicit.stat_3261801346",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Gold Amulet",
+   "rarity": "Rare"
+  },
+  {
+   "description": "+39% to [Resistances|Lightning Resistance]",
+   "hash": "explicit.stat_1671376347",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Gold Amulet",
+   "rarity": "Rare"
+  },
+  {
+   "description": "10.9 Life Regeneration per second",
+   "hash": "explicit.stat_3325883026",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Gold Amulet",
+   "rarity": "Rare"
+  },
+  {
+   "description": "15% increased [ItemRarity|Rarity of Items] found",
+   "hash": "implicit.stat_3917489142",
+   "kategori": "implicit",
+   "blok": "implicitMods",
+   "baseType": "Gold Amulet",
+   "rarity": "Rare"
+  },
+  {
+   "description": "+13 to maximum Life",
+   "hash": "explicit.stat_3299347043",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Gold Amulet",
+   "rarity": "Rare"
+  },
+  {
+   "description": "12% increased [ItemRarity|Rarity of Items] found",
+   "hash": "explicit.stat_3917489142",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Gold Amulet",
+   "rarity": "Rare"
+  },
+  {
+   "description": "14% increased [Critical|Critical Hit] Chance",
+   "hash": "explicit.stat_587431675",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Gold Amulet",
+   "rarity": "Rare"
+  },
+  {
+   "description": "+32 to [Dexterity|Dexterity]",
+   "hash": "explicit.stat_3261801346",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Gold Amulet",
+   "rarity": "Rare"
+  },
+  {
+   "description": "11% increased [Armour]",
+   "hash": "explicit.stat_2866361420",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Gold Amulet",
+   "rarity": "Rare"
+  },
+  {
+   "description": "49% increased [Evasion|Evasion Rating]",
+   "hash": "explicit.stat_2106365538",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Gold Amulet",
+   "rarity": "Rare"
+  },
+  {
+   "description": "8.5 Life Regeneration per second",
+   "hash": "explicit.stat_3325883026",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Gold Amulet",
+   "rarity": "Rare"
+  },
+  {
+   "description": "13% of Damage taken [Recoup|Recouped] as Mana",
+   "hash": "explicit.stat_472520716",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Gold Amulet",
+   "rarity": "Rare"
+  },
+  {
+   "description": "+444 to [Accuracy|Accuracy] Rating",
+   "hash": "explicit.stat_803737631",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Gold Amulet",
+   "rarity": "Rare"
+  },
+  {
+   "description": "23% increased [ItemRarity|Rarity of Items] found",
+   "hash": "explicit.stat_3917489142",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Gold Amulet",
+   "rarity": "Rare"
+  },
+  {
+   "description": "+15 to all [Attributes|Attributes]",
+   "hash": "explicit.stat_1379411836",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Gold Amulet",
+   "rarity": "Rare"
+  },
+  {
+   "description": "+25% to [Resistances|Lightning Resistance]",
+   "hash": "explicit.stat_1671376347",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Gold Amulet",
+   "rarity": "Rare"
+  },
+  {
+   "description": "+30% Monster Elemental Resistances",
+   "hash": "explicit.stat_1054098949",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Waystone (Tier 1)",
+   "rarity": "Magic"
+  },
+  {
+   "description": "Area contains an additional [Strongbox]",
+   "hash": "explicit.stat_3240183538",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Waystone (Tier 1)",
+   "rarity": "Magic"
+  },
+  {
+   "description": "Monsters have 100% increased Stun Buildup",
+   "hash": "explicit.stat_115425161",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Waystone (Tier 1)",
+   "rarity": "Magic"
+  },
+  {
+   "description": "Monsters have 55% increased Ailment Threshold",
+   "hash": "explicit.stat_1994551050",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Waystone (Tier 1)",
+   "rarity": "Magic"
+  },
+  {
+   "description": "Monsters have 53% increased Stun Threshold",
+   "hash": "explicit.stat_4101943684",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Waystone (Tier 1)",
+   "rarity": "Magic"
+  },
+  {
+   "description": "27% increased amount of [Rarity|Rare] Chests",
+   "hash": "explicit.stat_798469000",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Waystone (Tier 1)",
+   "rarity": "Magic"
+  },
+  {
+   "description": "Monsters are [MonsterExtraArmour1|Armoured]",
+   "hash": "explicit.stat_2539290279",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Waystone (Tier 1)",
+   "rarity": "Magic"
+  },
+  {
+   "description": "Area has patches of [ShockedGround|Shocked Ground]",
+   "hash": "explicit.stat_3477720557",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Waystone (Tier 1)",
+   "rarity": "Magic"
+  },
+  {
+   "description": "Area contains 12 additional packs of Transcended Monsters",
+   "hash": "explicit.stat_1689473577",
+   "kategori": "explicit",
+   "blok": "explicitMods",
+   "baseType": "Waystone (Tier 1)",
+   "rarity": "Magic"
+  }
+ ]
+}
