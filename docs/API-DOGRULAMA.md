@@ -108,3 +108,55 @@ Yani 21600 saniyelik kova tum trade isteklerini ortak sayiyor.
 - Currency exchange endpoint'i bu turda denenmedi.
 - poe.ninja PoE2 economy verisi cagrilmadi.
 - Arama `complexity` alaninin anlami (3 goruldu) dogrulanmadi.
+
+## stats.json sekli (Faz 0 keşfi, 6 Aralık)
+
+Dosya: `/api/trade2/data/stats`, 855 031 bayt, HTTP 200.
+
+```
+root
+└── result : dizi, 10 kategori
+    └── { id, label, entries[] }
+        └── { id, text, type }        <- her entry tam olarak bu 3 anahtar
+```
+
+Kategori dağılımı:
+
+| kategori | label | adet |
+|---|---|---|
+| pseudo | Pseudo | 36 |
+| explicit | Explicit | 3108 |
+| implicit | Implicit | 182 |
+| fractured | Fractured | 1264 |
+| crafted | Crafted | 1081 |
+| enchant | Enchant | 1001 |
+| rune | Augment | 595 |
+| desecrated | Desecrated | 755 |
+| sanctum | Sanctum | 164 |
+| skill | Skill | 131 |
+| **toplam** | | **8317** |
+
+### Faz 1 icin kritik dort bulgu
+
+1. **Option mekanizmasi `text` alaninda degil, `id` alaninda.**
+   3655 entry option tutuyor ve hepsinde ayirici `id` icinde:
+   `explicit.stat_2954116742|11184`. `text` alani ayni kalir
+   ("Allocates Zarokh's Gift"). Yani secim yapmak icin `id`'nin `|`
+   sagindaki degeri almak gerekir. 3655 entry 15 benzersiz temel id'ye
+   dayaniyor; en kalabalki `stat_2954116742` 875 entry ile.
+
+2. **`(Local)` yalnizca 40 entry'de var.** Dagitim: explicit 8, fractured 8,
+   desecrated 8, augment 6, crafted 5, enchant 4, implicit 1. Yani local/global
+   ayrimi stats dosyasindan tek basina cozulemez; item class'i da isin icine
+   girmeli. 40 sayi, 8317 icinde cok kucuk bir azinlik.
+
+3. **Cok satirli template 105 tane.** Bunlar `\n` iceriyor; tek satir
+   lookup'i tutmaz, once ikili kombinasyon denenmeli.
+
+4. **Ayni satirda 2+ `#` olan 95 template.** Ornek:
+   `Adds # to # Physical Damage to Attacks`. Parser tek deger degil deger
+   listesi beklemeli.
+
+Ayrica: `#` hic icermeyen 4126 sabit entry var (ornek:
+"Monsters are Armoured"). Bunlar icin deger cikarimi yapilmaz, yalnizca
+varlik eslesmesi aranir.

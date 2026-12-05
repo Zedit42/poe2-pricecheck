@@ -9,7 +9,9 @@ mod cache;
 mod config;
 mod error;
 mod ratelimit;
+mod stats;
 
+mod gui;
 mod http;
 
 use cache::{Cache, NAMES};
@@ -22,7 +24,9 @@ fn usage() -> ! {
          Kullanim:\n\
            poe2-pricecheck data --status     onbellek durumu\n\
            poe2-pricecheck data --refresh    uc veri dosyasini indir ve onbellekle\n\
-           poe2-pricecheck data --check      onbellegi ayristirip dogrula\n",
+           poe2-pricecheck data --check      onbellegi ayristirip dogrula\n\
+           poe2-pricecheck gui               bos pencereyi ac (artifact kaniti)\n\
+           poe2-pricecheck stats --say       stats.json sayim raporu\n",
         env!("CARGO_PKG_VERSION")
     );
     std::process::exit(2)
@@ -109,9 +113,29 @@ fn cmd_check(c: &Cache) -> Result<()> {
     Ok(())
 }
 
+fn cmd_stats_say(c: &Cache) -> Result<()> {
+    let body = c.read("stats")?;
+    let root = stats::Root::cozle(&body)?;
+    let s = stats::say(&root);
+    println!("stats.json cozumlendi\n");
+    println!("  kategori sayisi        : {}", s.kategori);
+    println!("  stat sayisi            : {}", s.stat);
+    for k in &root.result {
+        println!("    {:<14} {:<22} {:>5}", k.id, k.label, k.entries.len());
+    }
+    println!();
+    println!("  (Local) isaretli       : {}", s.local);
+    println!("  option tutan (id|opt)  : {}", s.option);
+    println!("    benzersiz temel id   : {}", s.benzersiz_option_temeli);
+    println!("  cok satirli template   : {}", s.cok_satirli);
+    println!("  2+ degiskenli template : {}", s.cok_degiskenli);
+    println!("  degiskensiz (sabit)    : {}", s.sabit);
+    Ok(())
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.len() < 2 || args[0] != "data" {
+    if args.len() < 2 {
         usage();
     }
 
@@ -123,14 +147,38 @@ fn main() {
         }
     };
 
-    let root = match Cache::default_root() {
+    if args[0] == "gui" {
+        if let Err(e) = gui::calistir() {
+            eprintln!("pencere acilamadi: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
+
+    let cache_root = match Cache::default_root() {
         Ok(r) => r,
         Err(e) => {
             eprintln!("{e}");
             std::process::exit(1);
         }
     };
-    let cache = Cache::new(root, cfg.ttl_hours);
+    let cache = Cache::new(cache_root, cfg.ttl_hours);
+
+    if args[0] == "stats" {
+        let r = match args[1].as_str() {
+            "--say" => cmd_stats_say(&cache),
+            _ => usage(),
+        };
+        if let Err(e) = r {
+            eprintln!("hata: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
+
+    if args[0] != "data" {
+        usage();
+    }
 
     let r = match args[1].as_str() {
         "--status" => cmd_status(&cache),
