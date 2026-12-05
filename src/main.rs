@@ -1,8 +1,8 @@
-//! poe2-pricecheck: Path of Exile 2 icin hafif fiyat kontrol araci.
+//! poe2-pricecheck: a lightweight Path of Exile 2 price check tool.
 //!
-//! Faz 0 tamamlandi. Sonraki fazlarda kullanilacak yardimcilar (arama yolu,
-//! ratelimit bekleme karari, onbellek tazeligi) simdiden yazildi ve test
-//! edildi; henuz cagrilmadiklari icin `dead_code` uyarisi veriyorlar.
+//! Phase 0 is complete. Helpers used by later phases (search path, rate limit
+//! wait decision, cache freshness) are already written and tested; they are
+//! not called yet, which is why they would trigger `dead_code` warnings.
 #![allow(dead_code)]
 
 mod gui;
@@ -11,47 +11,48 @@ use poe2_pricecheck_lib::cache::{self, Cache, NAMES};
 use poe2_pricecheck_lib::config;
 use poe2_pricecheck_lib::error::Result;
 use poe2_pricecheck_lib::http;
-use poe2_pricecheck_lib::index::Indeks;
-use poe2_pricecheck_lib::parser::{self, ItemSinifi};
+use poe2_pricecheck_lib::index::Index;
+use poe2_pricecheck_lib::item_class;
+use poe2_pricecheck_lib::parser::{self, ItemClass};
 use poe2_pricecheck_lib::stats;
 
 fn usage() -> ! {
     eprintln!(
         "poe2-pricecheck {}\n\
          \n\
-         Kullanim:\n\
-           poe2-pricecheck data --status     onbellek durumu\n\
-           poe2-pricecheck data --refresh    uc veri dosyasini indir ve onbellekle\n\
-           poe2-pricecheck data --check      onbellegi ayristirip dogrula\n\
-           poe2-pricecheck gui               bos pencereyi ac (artifact kaniti)\n\
-           poe2-pricecheck stats --say       stats.json sayim raporu\n\
-           poe2-pricecheck parse <dosya>     pano metnini ayristir (Faz 1)\n\
-           poe2-pricecheck parse -           pano metnini stdin'den oku\n",
+         Usage:\n\
+           poe2-pricecheck data --status     cache status\n\
+           poe2-pricecheck data --refresh    download and cache the three data files\n\
+           poe2-pricecheck data --check      parse and validate the cache\n\
+           poe2-pricecheck gui               open the empty window (artifact proof)\n\
+           poe2-pricecheck stats --count     stats.json counting report\n\
+           poe2-pricecheck parse <file>      parse clipboard text (Phase 1)\n\
+           poe2-pricecheck parse -           read clipboard text from stdin\n",
         env!("CARGO_PKG_VERSION")
     );
     std::process::exit(2)
 }
 
 fn cmd_status(c: &Cache) -> Result<()> {
-    println!("onbellek dizini: {}", c.root().display());
+    println!("cache directory: {}", c.root().display());
     for name in NAMES {
         let f = c.freshness(name);
         let size = c
             .size_of(name)
             .map(|b| format!("{:.0} KB", b as f64 / 1024.0));
-        let durum = match f {
-            cache::Freshness::Missing => "YOK".to_string(),
+        let state = match f {
+            cache::Freshness::Missing => "MISSING".to_string(),
             cache::Freshness::Fresh(s) => {
-                format!("taze ({} sa {} dk once)", s / 3600, (s % 3600) / 60)
+                format!("fresh ({}h {}m ago)", s / 3600, (s % 3600) / 60)
             }
             cache::Freshness::Stale(s) => {
-                format!("BAYAT ({} sa {} dk once)", s / 3600, (s % 3600) / 60)
+                format!("STALE ({}h {}m ago)", s / 3600, (s % 3600) / 60)
             }
         };
         println!(
             "  {name:<8} {:<40} {}",
             size.unwrap_or_else(|| "-".into()),
-            durum
+            state
         );
     }
     Ok(())
@@ -60,21 +61,21 @@ fn cmd_status(c: &Cache) -> Result<()> {
 fn cmd_refresh(c: &Cache, cfg: &config::Config) -> Result<()> {
     let client = http::Client::new(&cfg.user_agent);
     for name in NAMES {
-        let url = cache::url_for(name).expect("bilinen ad");
-        print!("indiriliyor: {name} ... ");
+        let url = cache::url_for(name).expect("known name");
+        print!("downloading: {name} ... ");
         match client.get(url) {
             Ok(res) => {
                 if res.status != 200 {
-                    println!("HATA http {}", res.status);
+                    println!("ERROR http {}", res.status);
                     continue;
                 }
                 let p = c.write(name, &res.body)?;
-                println!("tamam ({} KB) -> {}", res.body.len() / 1024, p.display());
+                println!("done ({} KB) -> {}", res.body.len() / 1024, p.display());
                 if !res.ratelimits.is_empty() {
                     println!("   rate limit: {}", res.ratelimits.describe());
                 }
             }
-            Err(e) => println!("HATA {e}"),
+            Err(e) => println!("ERROR {e}"),
         }
     }
     Ok(())
@@ -92,11 +93,11 @@ fn cmd_check(c: &Cache) -> Result<()> {
                         .and_then(|r| r.as_array())
                         .map(|a| a.len())
                         .unwrap_or(0);
-                    println!("  {name:<8} gecerli json, {cats} kategori");
+                    println!("  {name:<8} valid json, {cats} categories");
                     ok += 1;
                 }
                 Err(e) => {
-                    println!("  {name:<8} BOZUK: {e}");
+                    println!("  {name:<8} BROKEN: {e}");
                     fail += 1;
                 }
             },
@@ -106,82 +107,83 @@ fn cmd_check(c: &Cache) -> Result<()> {
             }
         }
     }
-    println!("\n{ok} gecerli, {fail} sorunlu");
+    println!("\n{ok} valid, {fail} broken");
     if fail > 0 {
         std::process::exit(1);
     }
     Ok(())
 }
 
-fn cmd_stats_say(c: &Cache) -> Result<()> {
+fn cmd_stats_count(c: &Cache) -> Result<()> {
     let body = c.read("stats")?;
-    let root = stats::Root::cozle(&body)?;
-    let s = stats::say(&root);
-    println!("stats.json cozumlendi\n");
-    println!("  kategori sayisi        : {}", s.kategori);
-    println!("  stat sayisi            : {}", s.stat);
+    let root = stats::Root::parse(&body)?;
+    let s = stats::count(&root);
+    println!("stats.json parsed\n");
+    println!("  categories             : {}", s.categories);
+    println!("  stats                  : {}", s.stats);
     for k in &root.result {
         println!("    {:<14} {:<22} {:>5}", k.id, k.label, k.entries.len());
     }
     println!();
-    println!("  (Local) isaretli       : {}", s.local);
-    println!("  option tutan (id|opt)  : {}", s.option);
-    println!("    benzersiz temel id   : {}", s.benzersiz_option_temeli);
-    println!("  cok satirli template   : {}", s.cok_satirli);
-    println!("  2+ degiskenli template : {}", s.cok_degiskenli);
-    println!("  degiskensiz (sabit)    : {}", s.sabit);
+    println!("  marked (Local)         : {}", s.local);
+    println!("  carrying an option     : {}", s.option);
+    println!("    unique base ids      : {}", s.unique_option_bases);
+    println!("  multiline templates    : {}", s.multiline);
+    println!("  2+ placeholders        : {}", s.multi_value);
+    println!("  constant (no value)    : {}", s.constant);
     Ok(())
 }
 
-/// Faz 1: pano metnini ayristirip her mod satirini stats.json'da arar.
+/// Phase 1: parse clipboard text and look every mod line up in stats.json.
 ///
-/// Cikti bilerek satir satir: hangi satir hangi stat id'ye gitti, hangisi
-/// gidemedi. Eslesmeyen satir sayisi kalite olcutu.
-fn cmd_parse(c: &Cache, dosya: &str) -> Result<()> {
-    let metin = if dosya == "-" {
+/// The output is deliberately line by line: which line resolved to which stat
+/// id, which one did not. The unmatched count is the quality measure.
+fn cmd_parse(c: &Cache, file: &str) -> Result<()> {
+    let text = if file == "-" {
         let mut s = String::new();
         use std::io::Read;
         std::io::stdin().read_to_string(&mut s)?;
         s
     } else {
-        std::fs::read_to_string(dosya)?
+        std::fs::read_to_string(file)?
     };
 
     let body = c.read("stats")?;
-    let root = stats::Root::cozle(&body)?;
-    let ix = Indeks::kur(&root);
+    let root = stats::Root::parse(&body)?;
+    let index = Index::build(&root);
 
-    // Base type'i bilmeden sinif belirlenemez. Ilk gecis Bilinmiyor ile
-    // yapilir, base type bulunur, ikinci gecis dogru sinifla tekrarlanir.
-    let ilk = parser::ayristir(&metin, &ix, ItemSinifi::Diger);
-    let sinif = poe2_pricecheck_lib::sinif::base_sinifi(&ilk.base);
-    let item = if sinif.local_kullanir() {
-        parser::ayristir(&metin, &ix, sinif)
+    // The class cannot be known before the base type is known. The first pass
+    // uses Other, the base type is read from it, and armour/weapon items are
+    // parsed a second time with the correct class.
+    let first = parser::parse(&text, &index, ItemClass::Other);
+    let class = item_class::class_of(&first.base);
+    let item = if class.uses_local() {
+        parser::parse(&text, &index, class)
     } else {
-        ilk
+        first
     };
 
     println!("rarity : {:?}", item.rarity);
-    println!("ad     : {}", item.ad);
-    println!("base   : {}  (sinif: {:?})", item.base, item.sinif);
+    println!("name   : {}", item.name);
+    println!("base   : {}  (class: {:?})", item.base, item.class);
     println!(
-        "mod    : {} satir, {} eslesmeyen\n",
-        item.modlar.len(),
-        item.eslesmeyen
+        "mods   : {} lines, {} unmatched\n",
+        item.mods.len(),
+        item.unmatched
     );
-    for m in &item.modlar {
-        match &m.vurus {
-            Some(v) => println!(
+    for m in &item.mods {
+        match &m.hit {
+            Some(hit) => println!(
                 "  [{:<10?}] {:<16} {:<9} {:?}  <- {}",
-                m.kaynak, v.stat_id, v.kategori, v.degerler, m.metin
+                m.source, hit.stat_id, hit.category, hit.values, m.text
             ),
-            None => println!("  [{:<10?}] {:>37}  <- {}", m.kaynak, "ESLESMEDI", m.metin),
+            None => println!("  [{:<10?}] {:>37}  <- {}", m.source, "UNMATCHED", m.text),
         }
     }
-    if item.eslesmeyen > 0 {
+    if item.unmatched > 0 {
         println!(
-            "\n{} satir eslesmedi (parser iyilestirme adayi)",
-            item.eslesmeyen
+            "\n{} lines unmatched (parser improvement candidate)",
+            item.unmatched
         );
     }
     Ok(())
@@ -189,7 +191,7 @@ fn cmd_parse(c: &Cache, dosya: &str) -> Result<()> {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    // `gui` tek argumanla calisir, digerleri iki arguman ister.
+    // `gui` takes a single argument; every other command takes two.
     if args.is_empty() {
         usage();
     }
@@ -197,14 +199,14 @@ fn main() {
     let cfg = match config::load() {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("yapilandirma okunamadi: {e}");
+            eprintln!("could not read configuration: {e}");
             std::process::exit(1);
         }
     };
 
     if args[0] == "gui" {
-        if let Err(e) = gui::calistir() {
-            eprintln!("pencere acilamadi: {e}");
+        if let Err(e) = gui::run() {
+            eprintln!("could not open the window: {e}");
             std::process::exit(1);
         }
         return;
@@ -225,11 +227,11 @@ fn main() {
 
     if args[0] == "stats" {
         let r = match args[1].as_str() {
-            "--say" => cmd_stats_say(&cache),
+            "--count" => cmd_stats_count(&cache),
             _ => usage(),
         };
         if let Err(e) = r {
-            eprintln!("hata: {e}");
+            eprintln!("error: {e}");
             std::process::exit(1);
         }
         return;
@@ -238,7 +240,7 @@ fn main() {
     if args[0] == "parse" {
         let r = cmd_parse(&cache, &args[1]);
         if let Err(e) = r {
-            eprintln!("hata: {e}");
+            eprintln!("error: {e}");
             std::process::exit(1);
         }
         return;
@@ -256,7 +258,7 @@ fn main() {
     };
 
     if let Err(e) = r {
-        eprintln!("hata: {e}");
+        eprintln!("error: {e}");
         std::process::exit(1);
     }
 }

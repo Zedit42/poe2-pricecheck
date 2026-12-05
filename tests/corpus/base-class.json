@@ -1,6 +1,6 @@
 {
- "kaynak": "trade2/data/items (olculdu) + korpus baseTypelari",
- "base_sinif": {
+ "source": "trade2/data/items (measured) + corpus base types",
+ "base_classes": {
   "Crude Bow": "weapon",
   "Felt Cap": "armour",
   "Gold Amulet": "accessory",

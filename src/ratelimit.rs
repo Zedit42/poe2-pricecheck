@@ -1,10 +1,10 @@
-//! GGG trade API rate limit basliklarini ayristirir.
+//! Parses the GGG trade API rate limit headers.
 //!
-//! Bicim: `X-Rate-Limit-<rule>: <max>:<window_sn>:<ceza_sn>,<max>:<...>,...`
-//! Durum: `X-Rate-Limit-<rule>-State: <kullanilan>:<window_sn>:<aktif_ceza_sn>,...`
+//! Format: `X-Rate-Limit-<rule>: <max>:<window_s>:<penalty_s>,<max>:<...>,...`
+//! State:  `X-Rate-Limit-<rule>-State: <used>:<window_s>:<active_penalty_s>,...`
 //!
-//! Kurallar ile durum ayni sirada gelir. Bu modul istek atmaz, yalnizca
-//! basliklari okur ve bekleme karari verir.
+//! Rules and state arrive in the same order. This module never sends a
+//! request; it only reads the headers and decides whether to wait.
 
 use std::time::Duration;
 
@@ -70,7 +70,7 @@ impl RateLimits {
         self.rules.is_empty()
     }
 
-    /// Dolu kural varsa, ceza suresi kadar bekleme onerir.
+    /// If any rule is exhausted, suggests waiting for its penalty duration.
     pub fn suggested_wait(&self) -> Option<Duration> {
         self.rules
             .iter()
@@ -79,14 +79,14 @@ impl RateLimits {
             .max()
     }
 
-    /// En dar kural: kalan istek sayisi en az olan.
+    /// The tightest rule: the one with the fewest requests left.
     pub fn tightest(&self) -> Option<&Rule> {
         self.rules.iter().min_by_key(|r| r.remaining())
     }
 
     pub fn describe(&self) -> String {
         if self.rules.is_empty() {
-            return "rate limit basligi yok".to_string();
+            return "no rate limit header".to_string();
         }
         let mut out = String::new();
         if let Some(p) = &self.policy {
@@ -95,7 +95,7 @@ impl RateLimits {
         let parts: Vec<String> = self
             .rules
             .iter()
-            .map(|r| format!("{}/{}@{window}s", r.used, r.max, window = r.window_secs))
+            .map(|r| format!("{}/{}@{}s", r.used, r.max, r.window_secs))
             .collect();
         out.push_str(&parts.join(" "));
         out
@@ -106,13 +106,13 @@ impl RateLimits {
 mod tests {
     use super::*;
 
-    // Gercek yanitlardan alinan basliklar (t187 degil, bu proje icin alindi).
+    // Real headers taken from live responses (measured for this project).
     const SEARCH_LIMIT: &str = "5:10:60,15:60:300,30:300:1800,600:21600:3600";
     const SEARCH_STATE: &str = "1:10:0,2:60:0,2:300:0,220:21600:0";
     const FETCH_LIMIT: &str = "12:4:10,16:12:300,50:300:300,1000:21600:1800";
 
     #[test]
-    fn arama_basliklari_ayrisir() {
+    fn search_headers_are_parsed() {
         let rl = RateLimits::parse(
             Some("trade-search-request-limit"),
             Some(SEARCH_LIMIT),
@@ -128,7 +128,7 @@ mod tests {
     }
 
     #[test]
-    fn durum_yoksa_kullanim_sifir() {
+    fn missing_state_means_zero_usage() {
         let rl = RateLimits::parse(None, Some(FETCH_LIMIT), None);
         assert_eq!(rl.rules.len(), 4);
         assert!(rl.rules.iter().all(|r| r.used == 0));
@@ -136,7 +136,7 @@ mod tests {
     }
 
     #[test]
-    fn dolu_kural_bekleme_verir() {
+    fn exhausted_rule_yields_a_wait() {
         let rl = RateLimits::parse(None, Some("5:10:60,15:60:300"), Some("5:10:0,3:60:0"));
         assert!(rl.rules[0].exhausted());
         assert!(!rl.rules[1].exhausted());
@@ -144,20 +144,20 @@ mod tests {
     }
 
     #[test]
-    fn bos_kural_bekleme_vermez() {
+    fn no_exhausted_rule_yields_no_wait() {
         let rl = RateLimits::parse(None, Some("5:10:60"), Some("2:10:0"));
         assert_eq!(rl.suggested_wait(), None);
     }
 
     #[test]
-    fn bozuk_baslik_panik_yapmaz() {
+    fn malformed_header_does_not_panic() {
         let rl = RateLimits::parse(Some("x"), Some("abc,,5:10"), Some(""));
         assert!(rl.rules.is_empty());
         assert!(rl.is_empty());
     }
 
     #[test]
-    fn en_dar_kural_bulunur() {
+    fn tightest_rule_is_found() {
         let rl = RateLimits::parse(
             None,
             Some(FETCH_LIMIT),

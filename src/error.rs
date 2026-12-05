@@ -12,11 +12,11 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Error::Http(s) => write!(f, "http hatasi: {s}"),
-            Error::Io(e) => write!(f, "girdi/cikti hatasi: {e}"),
-            Error::Json(e) => write!(f, "json hatasi: {e}"),
-            Error::Toml(e) => write!(f, "toml hatasi: {e}"),
-            Error::Config(s) => write!(f, "yapilandirma hatasi: {s}"),
+            Error::Http(s) => write!(f, "http error: {s}"),
+            Error::Io(e) => write!(f, "i/o error: {e}"),
+            Error::Json(e) => write!(f, "json error: {e}"),
+            Error::Toml(e) => write!(f, "toml error: {e}"),
+            Error::Config(s) => write!(f, "configuration error: {s}"),
         }
     }
 }

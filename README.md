@@ -1,96 +1,96 @@
 # poe2-pricecheck
 
-Path of Exile 2 için hafif bir fiyat kontrol aracı. Awakened PoE Trade ve
-Exiled Exchange 2'nin yaptığı işi yapar, ancak Electron/Chromium kullanmaz.
+A lightweight price check tool for Path of Exile 2. It does what Awakened PoE
+Trade and Exiled Exchange 2 do, without Electron or Chromium.
 
-Rust + egui. Tek native pencere, WebView yok, arka planda sürekli dönen
-render yok.
+Rust + egui. One native window, no WebView, no render loop idling in the
+background.
 
-## Durum
+## Status
 
-- [x] **Faz 0** — depo, veri önbelleği, rate limit ayrıştırıcı, boş pencere
-- [x] **Faz 1 (kısmi)** — pano ayrıştırıcı, stat id eşlemesi. Gerçek pano
-      örnekleri bekleniyor; ayrıntı aşağıda.
-- [ ] Faz 2 — global hotkey, pano yakalama ve geri yükleme
-- [ ] Faz 3 — trade API arama/sorgu + rate limit governor
-- [ ] Faz 4 — overlay penceresi
-- [ ] Faz 5 — performans ölçümü
+- [x] **Phase 0** - repository, data cache, rate limit parser, empty window
+- [x] **Phase 1 (partial)** - clipboard parser, stat id lookup. Real clipboard
+      samples are still pending; details below.
+- [ ] Phase 2 - global hotkey, clipboard capture and restore
+- [ ] Phase 3 - trade API search/fetch plus rate limit governor
+- [ ] Phase 4 - overlay window
+- [ ] Phase 5 - performance measurement
 
-## Kısıtlar
+## Constraints
 
-Bu araç oyunun belleğini okumaz, paket dinlemez, DLL enjekte etmez. Tek veri
-kaynağı oyunun kendi kopyalama özelliğidir: Ctrl+Alt+C gönderilir, pano
-okunur, eski pano içeriği geri yazılır.
+This tool does not read game memory, does not sniff packets and does not inject
+DLLs. The only data source is the game's own copy feature: Ctrl+Alt+C is sent,
+the clipboard is read, and the previous clipboard contents are written back.
 
-Tek tuşa basış tek oyun aksiyonu üretir. Makro zinciri yoktur.
+One key press produces one game action. There is no macro chain.
 
 ---
 
-# Windows'ta derleme (birincil yol)
+# Building on Windows (primary path)
 
-Bu bölüm Windows 10/11 içindir. Sırayla uygula; her adımın çıktısını
-kontrol et. Komutlar PowerShell içindir.
+This section targets Windows 10/11. Follow it in order and check the output of
+each step. The commands are for PowerShell.
 
-## 1. Rust araç zinciri
+## 1. Rust toolchain
 
 ```powershell
 winget install Rustlang.Rustup
 ```
 
-Kurulumdan sonra **terminali kapat ve yeniden aç** (PATH güncellenir).
-Kontrol:
+After installation, **close and reopen the terminal** so PATH is refreshed.
+Check:
 
 ```powershell
 rustc --version
 cargo --version
 ```
 
-Beklenen: ikisi de sürüm yazdırır (`rustc 1.7x` veya üstü). `cargo` bulunamazsa
-`%USERPROFILE%\.cargo\bin` PATH'te değil demektir; terminali yeniden açmak
-genelde çözer.
+Expected: both print a version (`rustc 1.7x` or newer). If `cargo` is not found,
+`%USERPROFILE%\.cargo\bin` is not on PATH; reopening the terminal usually fixes
+that.
 
-Varsayılan araç zinciri MSVC olmalı:
+The default toolchain must be MSVC:
 
 ```powershell
 rustup show
 ```
 
-`stable-x86_64-pc-windows-msvc` görünmeli. Değilse:
+You should see `stable-x86_64-pc-windows-msvc`. If not:
 
 ```powershell
 rustup default stable-msvc
 ```
 
-## 2. MSVC linker (zorunlu)
+## 2. MSVC linker (mandatory)
 
-Rust, `link.exe` için Visual Studio Build Tools'a ihtiyaç duyar. Rustup
-tek başına bunu getirmez. **Bu adım atlanırsa derleme `linker 'link.exe'
-not found` hatası verir.**
+Rust needs Visual Studio Build Tools for `link.exe`. Rustup alone does not
+provide it. **Skipping this step fails the build with `linker 'link.exe' not
+found`.**
 
 ```powershell
 winget install Microsoft.VisualStudio.2022.BuildTools
 ```
 
-Kurulum başladığında açılan **Visual Studio Installer** penceresinde
-"Desktop development with C++" iş yükünü (workload) seç ve kur. Bu iş yükü
-şunları getirir:
+In the **Visual Studio Installer** window that opens, select the "Desktop
+development with C++" workload and install it. That workload brings in:
 
-- MSVC v143 derleyici ve linker
+- MSVC v143 compiler and linker
 - Windows 10/11 SDK
-- C++ CMake araçları
+- C++ CMake tools
 
-Kurulum boyutu ~7 GB. Yalnızca bu iş yükü yeterli, tam Visual Studio gerekmez.
+The download is about 7 GB. This workload alone is enough; the full Visual
+Studio is not required.
 
-Kurulumdan sonra terminali yeniden aç ve kontrol et:
+After installation, reopen the terminal and check:
 
 ```powershell
 where.exe link
 ```
 
-Bir yol döndürmeli (`...\MSVC\14.4x.x\bin\Hostx64\x64\link.exe`).
-Bulunamazsa "x64 Native Tools Command Prompt for VS 2022" içinden derle.
+It must print a path (`...\MSVC\14.4x.x\bin\Hostx64\x64\link.exe`). If it does
+not, build from the "x64 Native Tools Command Prompt for VS 2022".
 
-## 3. Depoyu al ve derle
+## 3. Clone and build
 
 ```powershell
 git clone https://github.com/Zedit42/poe2-pricecheck
@@ -98,197 +98,203 @@ cd poe2-pricecheck
 cargo build --release
 ```
 
-Beklenen son çıktı:
+Expected final line:
 
 ```
 Finished `release` profile [optimized] target(s)
 ```
 
-İlk derleme bağımlılıkları indirdiği için birkaç dakika sürer (egui/eframe).
-Sonraki derlemeler saniyeler içinde biter.
+The first build downloads dependencies (egui/eframe) and takes a few minutes.
+Later builds finish in seconds.
 
-`Cargo.lock` commit'lidir; bağımlılık sürümleri sabittir.
+`Cargo.lock` is committed; dependency versions are pinned.
 
-## 4. Veri dosyalarını indir
+## 4. Download the data files
 
 ```powershell
 .\target\release\poe2-pricecheck.exe data --refresh
 ```
 
-Beklenen çıktı (boyutlar 2026-12-06 ölçümü):
+Expected output (sizes measured 2026-12-06):
 
 ```
-indiriliyor: stats ... tamam (835 KB)
-indiriliyor: items ... tamam (182 KB)
-indiriliyor: static ... tamam (180 KB)
+downloading: stats ... done (835 KB)
+downloading: items ... done (182 KB)
+downloading: static ... done (180 KB)
 ```
 
-Sonra doğrula:
+Then verify:
 
 ```powershell
 .\target\release\poe2-pricecheck.exe data --status
 .\target\release\poe2-pricecheck.exe data --check
 ```
 
-`data --check` üç dosya için "gecerli json" yazmalı ve sonda
-`3 gecerli, 0 sorunlu` demeli.
+`data --check` must print "valid json" for all three files and end with
+`3 valid, 0 broken`.
 
-Önbellek konumu Windows'ta:
+Cache location on Windows:
 
 ```
-%LOCALAPPDATA%\poe2pricecheck\poe2-price-check\cache\data\
+%LOCALAPPDATA%\poe2pricecheck\poe2-pricecheck\cache\data\
 ```
 
-## 5. Boş pencereyi aç (artifact kanıtı)
+## 5. Open the empty window (artifact proof)
 
 ```powershell
 .\target\release\poe2-pricecheck.exe gui
 ```
 
-420x300 bir pencere açılır, "poe2-pricecheck" ve sürüm numarası görünür.
-ESC veya "Kapat" düğmesi ile kapanır.
+A 420x300 window opens showing "poe2-pricecheck" and the version number. ESC or
+the "Close" button closes it.
 
-Pencere açılmıyorsa konsol çıktısını olduğu gibi gönder; hata mesajı
-orada yazacak.
+If the window does not open, send the console output as-is; the error message
+will be there.
 
-## 6. Pano ayrıştırıcıyı dene (Faz 1)
+## 6. Try the clipboard parser (Phase 1)
 
 ```powershell
 .\target\release\poe2-pricecheck.exe parse item.txt
 ```
 
-veya panodan doğrudan:
+or straight from the clipboard:
 
 ```powershell
 Get-Clipboard | .\target\release\poe2-pricecheck.exe parse -
 ```
 
-Her mod satırı için hangi stat id'ye çözüldüğünü yazar; çözülemeyen satır
-`ESLESMEDI` olarak görünür.
+It prints the stat id every mod line resolved to; a line that does not resolve
+shows up as `UNMATCHED`.
 
 ---
 
-# GitHub Actions (park edildi)
+# GitHub Actions (re-enabled)
 
-`.github/workflows/build.yml` depoda duruyor: `windows-latest` üzerinde
-fmt + clippy + test + release build yapar ve `.exe` dosyasını artifact
-olarak yayınlar.
+`.github/workflows/build.yml` runs on `windows-latest`: fmt + clippy + test +
+release build, then publishes the `.exe` as an artifact.
 
-**Şu an çalışmıyor.** GitHub hesabında ödeme kaynaklı bir kilit var; iş
-başlamadan reddediliyor:
+It sat parked for one round because a billing lock on the GitHub account
+rejected every job before it started:
 
 ```
 The job was not started because your account is locked due to a billing issue.
 ```
 
-Kilit açıldığında workflow kendiliğinden çalışır, kod tarafında bir değişiklik
-gerekmez. O zamana kadar derleme Windows makinede yapılıyor.
+The workflow file stayed in the repository throughout, so no code change is
+needed to bring it back.
 
 ---
 
-# macOS'ta tip kontrolü
+# Type checking on macOS
 
-Gerçek derleme Windows'ta yapılır. macOS'ta yalnızca sözdizimi ve tip
-kontrolü koşulabilir:
+The real build happens on Windows. On macOS only a syntax and type check can
+run:
 
 ```sh
 rustup target add x86_64-pc-windows-msvc
 cargo check --target x86_64-pc-windows-msvc --no-default-features
 ```
 
-`--no-default-features` ile TLS kapanır. Sebep: TLS yığını (`ring`) C kodu
-içeriyor ve macOS'tan MSVC hedefine derlenmiyor. Tip kontrolü TLS dışındaki
-tüm kodu kapsar; TLS'e dokunulmaz.
+`--no-default-features` disables TLS. Reason: the TLS stack (`ring`) contains C
+code that will not compile for an MSVC target from macOS. The type check covers
+all code outside TLS; TLS itself is untouched.
 
 ---
 
-# Komutlar
+# Commands
 
-| komut | ne yapar |
+| command | what it does |
 |---|---|
-| `data --refresh` | üç veri dosyasını indirir ve önbelleğe yazar |
-| `data --status` | önbellek durumu (boyut, tazelik) |
-| `data --check` | önbelleği ayrıştırıp doğrular |
-| `stats --say` | stats.json sayım raporu |
-| `parse <dosya>` / `parse -` | pano metnini ayrıştırır |
-| `gui` | boş pencereyi açar |
+| `data --refresh` | downloads the three data files into the cache |
+| `data --status` | cache status (size, freshness) |
+| `data --check` | parses and validates the cache |
+| `stats --count` | stats.json counting report |
+| `parse <file>` / `parse -` | parses clipboard text |
+| `gui` | opens the empty window |
 
 ---
 
-# Faz 1 durumu ve bilinen belirsizlik
+# Phase 1 status and known uncertainty
 
-**Ölçülmüş olan** (`tests/corpus_kilit.rs`, 7 test):
+**What has been measured** (`tests/corpus_locks.rs`, 7 tests):
 
-Canlı `trade2/fetch` yanıtlarından çıkarılmış **89 benzersiz mod satırı**
-(2026-12-06). Bu satırların tamamı normalize edilip stats.json'da doğru
-stat id'ye çözülüyor: **89/89**.
+**89 unique mod lines** taken from live `trade2/fetch` responses (2026-12-06).
+Every one of them normalizes and resolves to the correct stat id in stats.json:
+**89/89**.
 
-Bu ölçüm şunları kanıtlar: köşe parantez işaretlemesi temizleniyor,
-sayılar `#` yer tutucusuna çevriliyor, `+` işaretli ve işaretsiz iki
-varyant deneniyor, `(Local)` sablonları item sınıfına göre önceliklendiriliyor.
+That measurement proves the following: bracket markup is stripped, numbers
+become `#` placeholders, both the signed and unsigned variants are tried, and
+`(Local)` templates are prioritized by item class.
 
-**Ölçülmemiş olan:** pano metninin kendi biçimi. Gerçek Ctrl+Alt+C çıktısı
-elimizde yok. `src/parser.rs` içindeki blok yapısı ve bölüm başlıkları
-(`"Implicit Modifiers:"` gibi) **beklentidir**. Gerçek örnekler geldiğinde:
+**What has not been measured:** the format of the clipboard text itself. No real
+Ctrl+Alt+C output exists yet. The block structure and the section headings in
+`src/parser.rs` (`"Implicit Modifiers:"` and so on) are **expectations**. When
+real samples arrive:
 
-1. `tests/corpus/panolar/` altına konacak
-2. `src/parser.rs` bu veriye göre düzeltilecek
-3. Her pano için "kaç mod satırı çözüldü" testi eklenecek
+1. they go into `tests/corpus/clipboard/`
+2. `src/parser.rs` is corrected against that data
+3. a "how many mod lines resolved" test is added per clipboard sample
 
-Ölçülmüş tek gerçek sayı: mod satırı çözme oranı **89/89**. Pano ayrıştırma
-başarısı henüz ölçülmedi.
+The one measured number is mod line resolution: **89/89**. Clipboard parsing
+success has not been measured.
 
-## Bilinen açık maddeler
+The parser tests use synthetic text and say so at the top of the module. They
+exercise the block logic, not the id correctness.
 
-- **`reduced` tersliği yok.** Oyunun `"10% reduced X"` metni, stats.json'da
-  `"#% reduced X"` olarak ayrı bir şablon; `"-#% increased X"` diye
-  aranmıyor. Ölçüldü: 55 şablonda `reduced` geçiyor, hiçbiri aynı şablonda
-  `increased` ile birlikte değil. Bu dönüşüm Faz 1'in kalan işi.
-- **Option statları.** stats.json'da 3655 girdi `id` alanında `|` ile seçim
-  taşıyor (`explicit.stat_3891355829|1`). Seçim değeri pano metninden değil
-  item verisinden gelir; fiyat aramasında bu alan kullanılmıyor.
-- **Çok satırlı şablonlar.** 105 şablon `\n` içeriyor. Parser `\n`'i koruyor
-  ve tek blok olarak arıyor; ikili kombinasyon (iki ayrı satırı birleştirme)
-  henüz yok.
-- **Pseudo statlar.** Toplam direnç gibi hesaplanan statlar yok.
+## Known open items
+
+- **`reduced` inversion is missing.** The game's `"10% reduced X"` text is a
+  separate template (`"#% reduced X"`) in stats.json; it is not searched as
+  `"-#% increased X"`. Measured: 55 templates contain `reduced`, and none of
+  them also contains `increased` in the same template. This transformation is
+  remaining Phase 1 work.
+- **Option stats.** 3655 entries in stats.json carry a choice in the `id` field
+  (`explicit.stat_3891355829|1`). The choice value comes from item data, not
+  from the clipboard text.
+- **Multiline templates.** 105 templates contain `\n`. The parser preserves the
+  line break and looks the whole block up as one unit; pairwise combination (two
+  separate lines joined) does not exist yet.
+- **Pseudo stats.** Computed stats such as total resistance are not implemented.
+- **The clipboard line format.** See the uncertainty note above.
 
 ---
 
-# Veri kaynakları
+# Data sources
 
-| dosya | endpoint | boyut (ölçüldü) |
+| file | endpoint | size (measured) |
 |---|---|---|
 | stats | `/api/trade2/data/stats` | 855 031 B |
 | items | `/api/trade2/data/items` | 186 695 B |
 | static | `/api/trade2/data/static` | 184 282 B |
 
-Endpoint doğrulaması ve ölçüm kaydı: `docs/API-DOGRULAMA.md`.
+Endpoint verification and measurement record: `docs/api-verification.md`.
 
-## Sert kurallar
+## Hard rules
 
-- User-Agent uygulama adı ve iletişim bilgisi içerir (GGG'nin istediği
-  biçim). `config.example.toml` bunu zorunlu kılar; eksikse araç çalışmaz.
-- Rate limit başlıkları (`X-Rate-Limit-Ip`, `X-Rate-Limit-Ip-State`) her
-  yanıtta ayrıştırılır ve istekler buna göre throttle edilir.
-- Polling yok. Her istek açık bir kullanıcı eyleminden gelir.
-- Fetch isteği **en fazla 10 hash** kabul eder. 11 hash gönderildiğinde
-  istek kısmen işlenmez, tamamen reddedilir (HTTP 400). `src/fetch.rs`
-  bu sınırı sabit tutar ve bolme yapar.
-- `config.toml` `.gitignore`'dadır. Depoya yalnızca `config.example.toml`
-  girer. POESESSID, çerez, token hiçbir koşulda commit edilmez.
+- The User-Agent carries the application name and contact information (the shape
+  GGG asks for). `config.example.toml` makes it mandatory; the tool refuses to
+  run without it.
+- Rate limit headers (`X-Rate-Limit-Ip`, `X-Rate-Limit-Ip-State`) are parsed on
+  every response and requests are throttled accordingly.
+- No polling. Every request originates from an explicit user action.
+- A fetch request accepts **at most 10 hashes**. With 11 hashes the request is
+  not partially served, it is rejected outright (HTTP 400). `src/fetch.rs` keeps
+  that limit as a constant and splits.
+- `config.toml` is listed in `.gitignore`. Only `config.example.toml` enters the
+  repository. POESESSID, cookies and tokens are never committed.
 
 ---
 
-# Test
+# Tests
 
 ```sh
 cargo test
 ```
 
-- `src/` içinde 43 birim testi: normalizasyon, indeks, ayrıştırıcı,
-  rate limit, önbellek, yapılandırma, fetch bölme
-- `tests/corpus_kilit.rs` içinde 7 korpus testi: ölçülmüş trade verisi
+- 43 unit tests under `src/`: normalization, index, parser, rate limit, cache,
+  config, fetch splitting
+- 7 corpus tests in `tests/corpus_locks.rs`: measured trade data
 
-# Lisans
+# License
 
 MIT

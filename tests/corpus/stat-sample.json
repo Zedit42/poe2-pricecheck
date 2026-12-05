@@ -1,5 +1,4 @@
 {
- "kaynak": "trade2/data/stats kirpilmis (olculmus, 2026-12-06)",
  "result": [
   {
    "id": "explicit",
@@ -250,5 +249,6 @@
     }
    ]
   }
- ]
+ ],
+ "source": "trade2/data/stats, truncated (measured, 2026-12-06)"
 }

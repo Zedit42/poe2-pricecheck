@@ -1,27 +1,28 @@
-//! Fetch istegi icin hash listesi hazirlama.
+//! Prepares the hash list for a fetch request.
 //!
-//! Olculen kisit (2026-12-06): `/api/trade2/fetch/{hash,...}` en fazla 10 hash
-//! kabul ediyor. 11 hash gonderildiginde 11 sonuc degil, istegin TAMAMI
-//! reddediliyor: HTTP 400, `{"error":{"code":2,"message":"Invalid query"}}`.
-//! Bu yuzden bolme zorunlu ve sinir sabit.
+//! Measured limit (2026-12-06): `/api/trade2/fetch/{hash,...}` accepts at most
+//! 10 hashes. With 11 hashes the request is not partially served, it is
+//! rejected as a whole: HTTP 400,
+//! `{"error":{"code":2,"message":"Invalid query"}}`. Splitting is therefore
+//! mandatory and the limit is a constant.
 
-/// Tek istekte gonderilebilecek en fazla hash. Olculdu, tahmin degil.
-pub const AZAMI_HASH: usize = 10;
+/// Maximum number of hashes in a single request. Measured, not estimated.
+pub const MAX_HASHES: usize = 10;
 
-/// Hash listesini en fazla `AZAMI_HASH` elemanli dilimlere boler.
+/// Splits a hash list into slices of at most `MAX_HASHES` elements.
 ///
-/// Bos liste icin bos dilim listesi doner: bos fetch istegi atilmaz.
-pub fn dilimle(hashes: &[String]) -> Vec<&[String]> {
+/// An empty list yields no slices: an empty fetch request is never sent.
+pub fn chunk(hashes: &[String]) -> Vec<&[String]> {
     if hashes.is_empty() {
         return Vec::new();
     }
-    hashes.chunks(AZAMI_HASH).collect()
+    hashes.chunks(MAX_HASHES).collect()
 }
 
-/// Tek bir fetch istegi icin tam URL. Cagiran, `dilimle` ciktisini tek tek
-/// verir; boylece sinir asla asilmaz.
+/// Full URL for a single fetch request. The caller feeds it one slice at a
+/// time, so the limit can never be exceeded.
 pub fn fetch_url(hashes: &[String], query_id: &str) -> Option<String> {
-    if hashes.is_empty() || hashes.len() > AZAMI_HASH {
+    if hashes.is_empty() || hashes.len() > MAX_HASHES {
         return None;
     }
     Some(format!(
@@ -40,50 +41,51 @@ mod tests {
     }
 
     #[test]
-    fn bos_liste_bos_dilim_verir() {
-        assert!(dilimle(&[]).is_empty());
+    fn empty_list_yields_no_chunks() {
+        assert!(chunk(&[]).is_empty());
     }
 
     #[test]
-    fn tam_on_hash_tek_dilim() {
+    fn exactly_ten_hashes_is_one_chunk() {
         let g = h(10);
-        let d = dilimle(&g);
-        assert_eq!(d.len(), 1);
-        assert_eq!(d[0].len(), 10);
+        let c = chunk(&g);
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].len(), 10);
     }
 
     #[test]
-    fn onbir_hash_ikiye_bolunur() {
+    fn eleven_hashes_split_in_two() {
         let g = h(11);
-        let d = dilimle(&g);
-        assert_eq!(d.len(), 2);
-        assert_eq!(d[0].len(), 10);
-        assert_eq!(d[1].len(), 1);
+        let c = chunk(&g);
+        assert_eq!(c.len(), 2);
+        assert_eq!(c[0].len(), 10);
+        assert_eq!(c[1].len(), 1);
     }
 
     #[test]
-    fn hicbir_dilim_siniri_asmaz() {
+    fn no_chunk_ever_exceeds_the_limit() {
         for n in 0..=35 {
-            for d in dilimle(&h(n)) {
+            for c in chunk(&h(n)) {
                 assert!(
-                    d.len() <= AZAMI_HASH,
-                    "{n} hash -> {} elemanli dilim",
-                    d.len()
+                    c.len() <= MAX_HASHES,
+                    "{n} hashes -> a chunk of {}",
+                    c.len()
                 );
             }
         }
     }
 
     #[test]
-    fn url_onbir_hash_uretmez() {
-        // Olculen hata: 11 hash -> HTTP 400. Fonksiyon bunu hic uretmemeli.
+    fn url_is_never_built_for_eleven_hashes() {
+        // Measured failure: 11 hashes -> HTTP 400. The function must never
+        // produce that request.
         assert!(fetch_url(&h(11), "q").is_none());
         assert!(fetch_url(&h(10), "q").is_some());
         assert!(fetch_url(&[], "q").is_none());
     }
 
     #[test]
-    fn url_bicimi_dogru() {
+    fn url_format_is_correct() {
         let u = fetch_url(&h(2), "abc").unwrap();
         assert_eq!(
             u,
@@ -91,14 +93,15 @@ mod tests {
         );
     }
 
-    /// Butun bolumlerin birlesimi girdiyle ayni: hash kaybolmaz, tekrarlanmaz.
+    /// The concatenation of all chunks equals the input: no hash is lost and
+    /// none is duplicated.
     #[test]
-    fn dilimler_girdiyi_aynen_kapsar() {
+    fn chunks_cover_the_input_exactly() {
         for n in [1usize, 9, 10, 11, 21, 30] {
             let g = h(n);
-            let d = dilimle(&g);
-            let duz: Vec<String> = d.iter().flat_map(|s| s.iter().cloned()).collect();
-            assert_eq!(duz, g, "{n} hash icin bolumleme bozuk");
+            let c = chunk(&g);
+            let flat: Vec<String> = c.iter().flat_map(|s| s.iter().cloned()).collect();
+            assert_eq!(flat, g, "chunking is broken for {n} hashes");
         }
     }
 }

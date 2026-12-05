@@ -1,190 +1,201 @@
-//! stats.json template'lerinden arama indeksi.
+//! Lookup index built from the stats.json templates.
 //!
-//! Anahtar: normalize edilmis template metni (`# to maximum Life`).
-//! Deger: o metne karsilik gelen (kategori, stat id) ciftleri. Ayni metin
-//! birden fazla kategoride bulunur: olculdu, 8317 entry icinde 1825 metin
-//! birden fazla kategoriye sahip. Ornegin `# to maximum Life` hem explicit,
-//! hem implicit, hem fractured, hem crafted hem enchant hem rune hem
-//! desecrated altinda var. Bu yuzden tercih sirasi sart.
+//! Key: the normalized template text (`# to maximum Life`).
+//! Value: the (category, stat id) pairs that share that text. The same text
+//! appears in several categories: measured, 1825 of the 8317 entries live in
+//! more than one category. `# to maximum Life`, for instance, exists under
+//! explicit, implicit, fractured, crafted, enchant, rune and desecrated, so a
+//! preference order is mandatory.
 
 use crate::normalize;
 use crate::stats::Root;
 use serde::Serialize;
 
-/// Ayni template'e karsilik gelen tek bir stats.json girdisi.
+/// One stats.json entry that matches a template.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Aday {
-    pub kategori: String,
+pub struct Candidate {
+    pub category: String,
     pub stat_id: String,
 }
 
-/// Basarili arama sonucu.
+/// A successful lookup.
 #[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct Vurus {
-    /// Eslestirilen ham girdi (pano satiri).
-    pub satir: String,
-    /// Kullanilan normalize edilmis template.
+pub struct Hit {
+    /// The original clipboard line.
+    pub line: String,
+    /// The normalized template that matched.
     pub template: String,
-    /// Satirdan cikarilan sayilar, soldan saga.
-    pub degerler: Vec<f64>,
-    /// Secilen girdi.
-    pub kategori: String,
+    /// Numbers extracted from the line, left to right.
+    pub values: Vec<f64>,
+    /// The selected entry.
+    pub category: String,
     pub stat_id: String,
-    /// Bu eslesme ancak `(Local)` eki eklendiginde bulundu.
+    /// This match was only found after appending the `(Local)` suffix.
     pub local: bool,
-    /// Ilk eslesen aday disinda kalan ayni-template adaylari (belirsizlik).
-    pub alternatifler: usize,
+    /// Same-template candidates other than the selected one (ambiguity).
+    pub alternatives: usize,
 }
 
 #[derive(Debug, Default)]
-pub struct Indeks {
-    harita: std::collections::HashMap<String, Vec<Aday>>,
-    /// `(Local)` ekli template'ler ayri tutulur: ayni metnin global hali de
-    /// olabilir, ikisi karistirilmamali.
-    local_harita: std::collections::HashMap<String, Vec<Aday>>,
+pub struct Index {
+    map: std::collections::HashMap<String, Vec<Candidate>>,
+    /// Templates carrying the `(Local)` suffix are kept apart: the same text
+    /// also has a global form, and the two must never be mixed.
+    local_map: std::collections::HashMap<String, Vec<Candidate>>,
 }
 
-const LOCAL_EK: &str = " (Local)";
+const LOCAL_SUFFIX: &str = " (Local)";
 
-fn anahtar(t: &str) -> String {
-    t.to_string()
-}
-
-impl Indeks {
-    pub fn kur(root: &Root) -> Indeks {
-        let mut ix = Indeks::default();
-        for st in root.tum_statlar() {
-            // Option girdilerinde `id` icine `|secim` eklenmis. Bir option
-            // girdisi secim degeri olmadan aranamaz; yine de temel metni
-            // indekse koyuyoruz ki "bu metin var mi" sorusu cevaplanabilsin.
-            let aday = Aday {
-                kategori: st.kategori.clone(),
+impl Index {
+    pub fn build(root: &Root) -> Index {
+        let mut ix = Index::default();
+        for st in root.all_stats() {
+            // Option entries append `|choice` to the id. Such an entry cannot be
+            // searched without a choice value; the base text still goes into the
+            // index so "does this text exist" stays answerable.
+            let candidate = Candidate {
+                category: st.category.clone(),
                 stat_id: st.id.clone(),
             };
-            let hedef = if st.local() {
-                &mut ix.local_harita
+            let target = if st.local() {
+                &mut ix.local_map
             } else {
-                &mut ix.harita
+                &mut ix.map
             };
-            hedef.entry(anahtar(&st.text)).or_default().push(aday);
+            target.entry(st.text.clone()).or_default().push(candidate);
         }
         ix
     }
 
-    pub fn template_sayisi(&self) -> usize {
-        self.harita.len() + self.local_harita.len()
+    pub fn template_count(&self) -> usize {
+        self.map.len() + self.local_map.len()
     }
 
-    pub fn toplam_girdi(&self) -> usize {
-        self.harita.values().map(|v| v.len()).sum::<usize>()
-            + self.local_harita.values().map(|v| v.len()).sum::<usize>()
+    pub fn entry_count(&self) -> usize {
+        self.map.values().map(|v| v.len()).sum::<usize>()
+            + self.local_map.values().map(|v| v.len()).sum::<usize>()
     }
 
-    /// Bir pano satirini arar.
+    /// Looks up one clipboard line.
     ///
-    /// `tercih`: kategori oncelik sirasi, ornegin `["explicit","rune","enchant"]`.
-    /// Pano bolumunden turetilir.
+    /// `preference`: category priority order, e.g. `["explicit", "rune",
+    /// "enchant"]`. Derived from the clipboard section the line belongs to.
     ///
-    /// `local_once`: `(Local)` sablonlari once denenmeli mi? Item sinifi
-    /// armour veya weapon ise `true` (bkz. `ItemSinifi::local_kullanir`).
+    /// `local_first`: should `(Local)` templates be tried first? True for
+    /// armour and weapon items (see `ItemClass::uses_local`).
     ///
-    /// Sira olculmus bir zorunluluk: ayni metnin hem global hem `(Local)`
-    /// hali varsa yalnizca biri dogrudur. `Felt Cap` uzerindeki
-    /// `+43 to Evasion Rating` icin dogru id `explicit.stat_53045048`
-    /// (`(Local)` hali); global hal `explicit.stat_2144192055` yanlis olur.
-    /// Bu yuzden armour/weapon'da local once denenir.
-    pub fn ara(&self, satir: &str, tercih: &[&str], local_once: bool) -> Option<Vurus> {
-        let varyantlar = normalize::varyantlar(satir);
-        let degerler = sayilari_al(satir);
+    /// The order is a measured requirement: when both the global and the
+    /// `(Local)` form of a text exist, only one of them is correct. For
+    /// `+43 to Evasion Rating` on a `Felt Cap` the correct id is
+    /// `explicit.stat_53045048` (the `(Local)` form); the global form
+    /// `explicit.stat_2144192055` would be wrong. That is why armour and
+    /// weapon items try local templates first.
+    pub fn lookup(&self, line: &str, preference: &[&str], local_first: bool) -> Option<Hit> {
+        let variants = normalize::variants(line);
+        let values = extract_numbers(line);
 
-        let local_dene = |v: &mut Option<Vurus>| {
-            for t in &varyantlar {
-                let lt = format!("{t}{LOCAL_EK}");
-                if let Some((kategori, stat_id, alternatifler)) =
-                    self.sec(&self.local_harita, &lt, tercih)
-                {
-                    *v = Some(Vurus {
-                        satir: satir.to_string(),
-                        template: lt,
-                        degerler: degerler.clone(),
-                        kategori,
-                        stat_id,
-                        local: true,
-                        alternatifler,
-                    });
-                    return true;
-                }
+        let mut result = None;
+        if local_first {
+            if self.try_local(&variants, line, &values, preference, &mut result) {
+                return result;
             }
-            false
-        };
-        let global_dene = |v: &mut Option<Vurus>| {
-            for t in &varyantlar {
-                if let Some((kategori, stat_id, alternatifler)) = self.sec(&self.harita, t, tercih)
-                {
-                    *v = Some(Vurus {
-                        satir: satir.to_string(),
-                        template: t.clone(),
-                        degerler: degerler.clone(),
-                        kategori,
-                        stat_id,
-                        local: false,
-                        alternatifler,
-                    });
-                    return true;
-                }
+            if self.try_global(&variants, line, &values, preference, &mut result) {
+                return result;
             }
-            false
-        };
-
-        let mut sonuc = None;
-        if local_once {
-            if local_dene(&mut sonuc) {
-                return sonuc;
-            }
-            if global_dene(&mut sonuc) {
-                return sonuc;
-            }
-        } else if global_dene(&mut sonuc) {
-            return sonuc;
+        } else if self.try_global(&variants, line, &values, preference, &mut result) {
+            return result;
         }
         None
     }
 
-    fn sec(
+    fn try_local(
         &self,
-        h: &std::collections::HashMap<String, Vec<Aday>>,
-        t: &str,
-        tercih: &[&str],
-    ) -> Option<(String, String, usize)> {
-        let adaylar = h.get(t)?;
-        // Tercih sirasina gore ilk uyan kategoriyi sec.
-        for k in tercih {
-            if let Some(a) = adaylar.iter().find(|a| a.kategori == *k) {
-                return Some((a.kategori.clone(), a.stat_id.clone(), adaylar.len() - 1));
+        variants: &[String],
+        line: &str,
+        values: &[f64],
+        preference: &[&str],
+        out: &mut Option<Hit>,
+    ) -> bool {
+        for t in variants {
+            let lt = format!("{t}{LOCAL_SUFFIX}");
+            if let Some((category, stat_id, alternatives)) =
+                self.pick(&self.local_map, &lt, preference)
+            {
+                *out = Some(Hit {
+                    line: line.to_string(),
+                    template: lt,
+                    values: values.to_vec(),
+                    category,
+                    stat_id,
+                    local: true,
+                    alternatives,
+                });
+                return true;
             }
         }
-        // Tercih listesinde olmayan kategori: ilk aday, ama "pseudo" asla
-        // oncelikli secilmez (pseudo id'ler ayri hesaplanir).
-        let a = adaylar.iter().find(|a| a.kategori != "pseudo")?;
-        Some((a.kategori.clone(), a.stat_id.clone(), adaylar.len() - 1))
+        false
+    }
+
+    fn try_global(
+        &self,
+        variants: &[String],
+        line: &str,
+        values: &[f64],
+        preference: &[&str],
+        out: &mut Option<Hit>,
+    ) -> bool {
+        for t in variants {
+            if let Some((category, stat_id, alternatives)) = self.pick(&self.map, t, preference) {
+                *out = Some(Hit {
+                    line: line.to_string(),
+                    template: t.clone(),
+                    values: values.to_vec(),
+                    category,
+                    stat_id,
+                    local: false,
+                    alternatives,
+                });
+                return true;
+            }
+        }
+        false
+    }
+
+    fn pick(
+        &self,
+        map: &std::collections::HashMap<String, Vec<Candidate>>,
+        template: &str,
+        preference: &[&str],
+    ) -> Option<(String, String, usize)> {
+        let candidates = map.get(template)?;
+        // Take the first category that appears in the preference list.
+        for want in preference {
+            if let Some(c) = candidates.iter().find(|c| c.category == *want) {
+                return Some((c.category.clone(), c.stat_id.clone(), candidates.len() - 1));
+            }
+        }
+        // Category outside the preference list: take the first one, but never
+        // prefer "pseudo" (pseudo ids are computed separately).
+        let c = candidates.iter().find(|c| c.category != "pseudo")?;
+        Some((c.category.clone(), c.stat_id.clone(), candidates.len() - 1))
     }
 }
 
-/// Satirdaki sayilari soldan saga cikarir. Isaret bilgisi korunur:
-/// "-10% to Fire Resistance" -> [-10.0]. Oyunun "reduced" metnini "-10%
-/// increased" diye aramak Faz 1'in sonraki adimi; burada yalnizca ham deger.
-pub fn sayilari_al(satir: &str) -> Vec<f64> {
-    let temiz = normalize::temizle(satir);
-    let b: Vec<char> = temiz.chars().collect();
+/// Extracts the numbers from a line, left to right. Signs are preserved:
+/// "-10% to Fire Resistance" -> [-10.0]. Mapping the game's "reduced" wording
+/// onto "-#% increased" is still open work; here we only keep the raw value.
+pub fn extract_numbers(line: &str) -> Vec<f64> {
+    let cleaned = normalize::strip_markup(line);
+    let b: Vec<char> = cleaned.chars().collect();
     let mut out = Vec::new();
     let mut i = 0;
     while i < b.len() {
         let c = b[i];
-        let isaret = (c == '-' || c == '+') && i + 1 < b.len() && b[i + 1].is_ascii_digit();
-        if c.is_ascii_digit() || isaret {
-            let neg = c == '-';
-            let mut j = if isaret { i + 1 } else { i };
-            let bas = j;
+        let signed = (c == '-' || c == '+') && i + 1 < b.len() && b[i + 1].is_ascii_digit();
+        if c.is_ascii_digit() || signed {
+            let negative = c == '-';
+            let mut j = if signed { i + 1 } else { i };
+            let start = j;
             while j < b.len() && b[j].is_ascii_digit() {
                 j += 1;
             }
@@ -194,9 +205,9 @@ pub fn sayilari_al(satir: &str) -> Vec<f64> {
                     j += 1;
                 }
             }
-            let s: String = b[bas..j].iter().collect();
+            let s: String = b[start..j].iter().collect();
             if let Ok(v) = s.parse::<f64>() {
-                out.push(if neg { -v } else { v });
+                out.push(if negative { -v } else { v });
             }
             i = j;
         } else {

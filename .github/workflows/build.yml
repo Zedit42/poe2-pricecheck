@@ -13,38 +13,38 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Rust surumunu kur
+      - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
 
-      - name: Cargo onbellegi
+      - name: Cache cargo
         uses: Swatinem/rust-cache@v2
         with:
           key: windows
 
-      - name: Bicim denetimi
+      - name: Format check
         run: cargo fmt --check
 
-      - name: Clippy (uyari = hata)
+      - name: Clippy (warnings are errors)
         run: cargo clippy --all-targets -- -D warnings
 
-      - name: Testler
+      - name: Tests
         run: cargo test --all-targets
 
-      - name: Release derlemesi
+      - name: Release build
         run: cargo build --release --locked
 
-      - name: Binary boyutu
+      - name: Binary size
         shell: pwsh
         run: |
           $exe = "target/release/poe2-pricecheck.exe"
-          if (-not (Test-Path $exe)) { throw "binary yok: $exe" }
+          if (-not (Test-Path $exe)) { throw "binary missing: $exe" }
           $mb = [math]::Round((Get-Item $exe).Length / 1MB, 2)
-          Write-Output "boyut: $mb MB"
-          "BOYUT_MB=$mb" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Output "size: $mb MB"
+          "SIZE_MB=$mb" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
-      - name: Artifact yukle
+      - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: poe2-pricecheck-windows-x86_64

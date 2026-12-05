@@ -1,9 +1,10 @@
-//! Tek HTTP istemcisi. Tum trade API cagrilari buradan gecer.
+//! The single HTTP client. Every trade API call goes through here.
 //!
-//! Kurallar:
-//! - User-Agent her zaman yapilandirmadan gelir, iletisim bilgisi icerir.
-//! - Yanit basliklarindaki rate limit durumu her cagrida okunur.
-//! - Polling yok; her cagri acik bir kullanici eyleminden gelir.
+//! Rules:
+//! - The User-Agent always comes from the configuration and carries contact
+//!   information.
+//! - The rate limit state in the response headers is read on every call.
+//! - No polling; every call originates from an explicit user action.
 
 use crate::ratelimit::RateLimits;
 use std::time::Duration;
@@ -74,7 +75,8 @@ impl Client {
                     ratelimits: rl,
                 })
             }
-            // ureq 4xx/5xx icin Err dondurur ama basliklar ve govde hala elimizde.
+            // ureq returns Err for 4xx/5xx, but the headers and body are still
+            // available to us.
             Err(ureq::Error::Status(status, r)) => {
                 let rl = RateLimits::parse(
                     r.header("x-rate-limit-policy"),
@@ -88,7 +90,7 @@ impl Client {
                     ratelimits: rl,
                 })
             }
-            Err(ureq::Error::Transport(t)) => Err(format!("tasima hatasi: {t}")),
+            Err(ureq::Error::Transport(t)) => Err(format!("transport error: {t}")),
         }
     }
 }
@@ -98,15 +100,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn user_agent_saklanir() {
+    fn user_agent_is_kept() {
         let c = Client::new("poe2-pricecheck/0.1 (contact: a@b.c)");
         assert!(c.user_agent().contains("contact:"));
     }
 
     #[test]
-    fn gecersiz_url_tasima_hatasi_doner() {
+    fn invalid_url_returns_a_transport_error() {
         let c = Client::new("poe2-pricecheck-test/0.1 (contact: a@b.c)");
-        // Cozulemeyen alan adi: panik yok, Err bekleniyor.
+        // An unresolvable host name: no panic, an Err is expected.
         let r = c.get("https://this-host-does-not-exist.invalid/x");
         assert!(r.is_err());
     }

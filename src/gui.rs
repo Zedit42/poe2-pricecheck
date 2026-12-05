@@ -1,30 +1,32 @@
-//! Overlay penceresi. Faz 0'da yalnizca acilip kapanan bos bir pencere:
-//! amac arayuz degil, Windows'ta artifact dongusunun calistigini kanitlamak.
+//! Overlay window. In Phase 0 this is just an empty window that opens and
+//! closes: the goal is not the interface but proving that the artifact loop
+//! runs on Windows.
 
 use std::time::Instant;
 
-/// Pencere baslik cubugunda gosterilen, olculen acilis suresi.
-pub struct Acilis {
-    pub basladi: Instant,
-    pub ilk_kare_ms: Option<f64>,
+/// Startup timing shown in the window title area.
+pub struct Startup {
+    pub started: Instant,
+    pub first_frame_ms: Option<f64>,
 }
 
-impl Acilis {
-    pub fn yeni() -> Self {
+impl Startup {
+    pub fn new() -> Self {
         Self {
-            basladi: Instant::now(),
-            ilk_kare_ms: None,
+            started: Instant::now(),
+            first_frame_ms: None,
         }
     }
 }
 
-impl eframe::App for Acilis {
-    fn update(&mut self, ctx: &egui::Context, _f: &mut eframe::Frame) {
-        // Ilk kare cizildigi anda gecen sureyi kaydet. Faz 5'te bu sayi
-        // "soguk acilis < 500 ms" hedefinin olcumu olacak.
-        let ms = self.basladi.elapsed().as_secs_f64() * 1000.0;
-        if self.ilk_kare_ms.is_none() {
-            self.ilk_kare_ms = Some(ms);
+impl eframe::App for Startup {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Record the elapsed time when the first frame is drawn. In Phase 5
+        // this number becomes the measurement for the "cold start < 500 ms"
+        // target.
+        let ms = self.started.elapsed().as_secs_f64() * 1000.0;
+        if self.first_frame_ms.is_none() {
+            self.first_frame_ms = Some(ms);
         }
 
         egui::CentralPanel::default().show(ctx, |ui| {
@@ -35,17 +37,19 @@ impl eframe::App for Acilis {
                 ui.add_space(12.0);
                 ui.separator();
                 ui.add_space(12.0);
-                ui.label("Faz 0: artifact dongusu kaniti");
+                ui.label("Phase 0: artifact loop proof");
                 ui.add_space(8.0);
-                if let Some(ms) = self.ilk_kare_ms {
-                    ui.label(format!("ilk kare: {ms:.1} ms (warm-up, olcum degil)"));
+                if let Some(ms) = self.first_frame_ms {
+                    ui.label(format!(
+                        "first frame: {ms:.1} ms (warm-up, not a measurement)"
+                    ));
                 }
                 ui.add_space(16.0);
-                if ui.button("Kapat").clicked() {
+                if ui.button("Close").clicked() {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
                 ui.add_space(8.0);
-                ui.weak("ESC ile de kapanir");
+                ui.weak("ESC also closes the window");
             });
         });
 
@@ -55,8 +59,8 @@ impl eframe::App for Acilis {
     }
 }
 
-/// Pencereyi acar ve kapanana kadar bloklar.
-pub fn calistir() -> eframe::Result<()> {
+/// Opens the window and blocks until it closes.
+pub fn run() -> eframe::Result<()> {
     let opts = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([420.0, 300.0])
@@ -67,6 +71,6 @@ pub fn calistir() -> eframe::Result<()> {
     eframe::run_native(
         "poe2-pricecheck",
         opts,
-        Box::new(|_cc| Ok(Box::new(Acilis::yeni()))),
+        Box::new(|_cc| Ok(Box::new(Startup::new()))),
     )
 }

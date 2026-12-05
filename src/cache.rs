@@ -1,7 +1,7 @@
-//! trade2/data/* dosyalarinin onbellegi.
+//! Cache for the `trade2/data/*` files.
 //!
-//! Her dosya ham JSON olarak saklanir; ayristirma cagirana birakilir.
-//! Boyutlari buyuk (855 KB / 187 KB / 184 KB), bu yuzden onbellek zorunlu.
+//! Each file is stored as raw JSON; parsing is left to the caller. They are
+//! large (855 KB / 187 KB / 184 KB), which is why a cache is mandatory.
 
 use crate::error::{Error, Result};
 use std::path::{Path, PathBuf};
@@ -45,10 +45,10 @@ impl Cache {
         }
     }
 
-    /// Platforma uygun varsayilan onbellek dizini.
+    /// Default cache directory for the current platform.
     pub fn default_root() -> Result<PathBuf> {
         let proj = directories::ProjectDirs::from("dev", "poe2pricecheck", "poe2-pricecheck")
-            .ok_or_else(|| Error::Config("onbellek dizini belirlenemedi".into()))?;
+            .ok_or_else(|| Error::Config("could not determine the cache directory".into()))?;
         Ok(proj.cache_dir().join("data"))
     }
 
@@ -68,7 +68,7 @@ impl Cache {
         let p = self.path(name);
         if !p.exists() {
             return Err(Error::Config(format!(
-                "onbellek yok: {} (once `data --refresh` calistirin)",
+                "cache missing: {} (run `data --refresh` first)",
                 p.display()
             )));
         }
@@ -78,7 +78,8 @@ impl Cache {
     pub fn write(&self, name: &str, body: &str) -> Result<PathBuf> {
         std::fs::create_dir_all(&self.root)?;
         let p = self.path(name);
-        // Once gecici dosyaya yaz, sonra tasi: yarim kalan indirme onbellegi bozmasin.
+        // Write to a temporary file first, then rename: an interrupted download
+        // must never leave a half-written cache entry behind.
         let tmp = p.with_extension("json.tmp");
         std::fs::write(&tmp, body)?;
         std::fs::rename(&tmp, &p)?;
@@ -119,7 +120,7 @@ mod tests {
     }
 
     #[test]
-    fn bilinmeyen_ad_url_vermez() {
+    fn unknown_name_yields_no_url() {
         assert!(url_for("stats").is_some());
         assert!(url_for("items").is_some());
         assert!(url_for("static").is_some());
@@ -127,7 +128,7 @@ mod tests {
     }
 
     #[test]
-    fn yaz_oku_dongusu() {
+    fn write_read_roundtrip() {
         let root = tmp_root("rw");
         let c = Cache::new(root.clone(), 24);
         c.write("stats", "{\"result\":[]}").unwrap();
@@ -138,30 +139,30 @@ mod tests {
     }
 
     #[test]
-    fn yoksa_okuma_hata_verir() {
+    fn reading_a_missing_file_errors() {
         let root = tmp_root("miss");
         let c = Cache::new(root.clone(), 24);
         let e = c.read("items").unwrap_err();
-        assert!(format!("{e}").contains("onbellek yok"), "{e}");
+        assert!(format!("{e}").contains("cache missing"), "{e}");
         assert_eq!(c.freshness("items"), Freshness::Missing);
         let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
-    fn taze_ve_bayat_ayrimi() {
+    fn fresh_and_stale_are_distinguished() {
         let root = tmp_root("fresh");
         let c = Cache::new(root.clone(), 24);
         c.write("static", "{}").unwrap();
         assert!(matches!(c.freshness("static"), Freshness::Fresh(_)));
         assert!(c.freshness("static").usable());
 
-        // TTL sifir verilirse alt sinir 60 sn'ye cekilir (kazara aninda
-        // bayatlamasin). Davranisi acikca dogrula.
+        // A TTL of zero is clamped to a 60 second floor so the entry does not
+        // go stale instantly by accident. Verify that behaviour explicitly.
         let c0 = Cache::new(root.clone(), 0);
         assert!(c0.ttl >= Duration::from_secs(60));
         assert!(c0.freshness("static").usable());
 
-        // Gercek bayatlama: dosyanin degistirilme zamanini geriye al.
+        // Real staleness: move the modification time into the past.
         let f = std::fs::File::options()
             .write(true)
             .open(c.path("static"))
@@ -174,20 +175,20 @@ mod tests {
     }
 
     #[test]
-    fn yarim_indirme_onbellegi_bozmaz() {
+    fn interrupted_download_does_not_corrupt_the_cache() {
         let root = tmp_root("atomic");
         let c = Cache::new(root.clone(), 24);
         c.write("items", "{\"ok\":1}").unwrap();
-        // Ayni dosyaya ikinci yazim: eski icerik ya tamamen kalir ya tamamen degisir.
+        // A second write to the same path replaces the content atomically.
         c.write("items", "{\"ok\":2}").unwrap();
         assert_eq!(c.read("items").unwrap(), "{\"ok\":2}");
-        // Gecici dosya kalmamali.
+        // No temporary file may be left behind.
         let leftovers: Vec<_> = std::fs::read_dir(&root)
             .unwrap()
             .filter_map(|e| e.ok())
             .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
             .collect();
-        assert!(leftovers.is_empty(), "gecici dosya kaldi");
+        assert!(leftovers.is_empty(), "temporary file left behind");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

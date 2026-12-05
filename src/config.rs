@@ -28,20 +28,16 @@ impl Default for Config {
     }
 }
 
-fn section<'a>(doc: &'a toml::Value, key: &str) -> Option<&'a toml::Value> {
-    doc.get(key)
+fn get_str(doc: &toml::Value, section: &str, key: &str) -> Option<String> {
+    doc.get(section)?.get(key)?.as_str().map(|s| s.to_string())
 }
 
-fn get_str(doc: &toml::Value, sec: &str, key: &str) -> Option<String> {
-    section(doc, sec)?.get(key)?.as_str().map(|s| s.to_string())
-}
-
-fn get_u64(doc: &toml::Value, sec: &str, key: &str) -> Option<u64> {
-    section(doc, sec)?.get(key)?.as_integer().map(|i| i as u64)
+fn get_u64(doc: &toml::Value, section: &str, key: &str) -> Option<u64> {
+    doc.get(section)?.get(key)?.as_integer().map(|i| i as u64)
 }
 
 impl Config {
-    pub fn ayristir(src: &str) -> Result<Config> {
+    pub fn parse(src: &str) -> Result<Config> {
         let doc: toml::Value = src
             .parse()
             .map_err(|e: toml::de::Error| Error::Toml(e.to_string()))?;
@@ -50,27 +46,28 @@ impl Config {
 
         if let Some(v) = get_str(&doc, "hotkey", "key") {
             if v.is_empty() {
-                return Err(Error::Config("hotkey.key bos olamaz".into()));
+                return Err(Error::Config("hotkey.key must not be empty".into()));
             }
             cfg.hotkey = v;
         }
         if let Some(v) = get_str(&doc, "league", "name") {
             if v.is_empty() {
-                return Err(Error::Config("league.name bos olamaz".into()));
+                return Err(Error::Config("league.name must not be empty".into()));
             }
             cfg.league = v;
         }
         if let Some(v) = get_str(&doc, "api", "user_agent") {
             if !v.contains('/') || !v.contains("contact:") {
                 return Err(Error::Config(
-                    "api.user_agent uygulama adi (ad/ver) ve 'contact:' icermeli".into(),
+                    "api.user_agent must contain an application name (name/version) and 'contact:'"
+                        .into(),
                 ));
             }
             cfg.user_agent = v;
         }
         if let Some(v) = get_u64(&doc, "cache", "ttl_hours") {
             if v == 0 {
-                return Err(Error::Config("cache.ttl_hours sifir olamaz".into()));
+                return Err(Error::Config("cache.ttl_hours must not be zero".into()));
             }
             cfg.ttl_hours = v;
         }
@@ -105,8 +102,8 @@ pub fn urlencode(s: &str) -> String {
     out
 }
 
-/// config.toml once calisma dizininde, sonra kullanici yapilandirma
-/// klasorunde aranir. Bulunamazsa varsayilanlar kullanilir.
+/// `config.toml` is looked for in the working directory first, then in the
+/// user configuration folder. When neither exists, defaults are used.
 pub fn config_paths() -> Vec<PathBuf> {
     let mut v = vec![PathBuf::from("config.toml")];
     if let Some(proj) = directories::ProjectDirs::from("dev", "poe2pricecheck", "poe2-pricecheck") {
@@ -119,7 +116,7 @@ pub fn load() -> Result<Config> {
     for p in config_paths() {
         if p.exists() {
             let src = std::fs::read_to_string(&p)?;
-            return Config::ayristir(&src);
+            return Config::parse(&src);
         }
     }
     Ok(Config::default())
@@ -127,7 +124,7 @@ pub fn load() -> Result<Config> {
 
 pub fn load_from(p: &Path) -> Result<Config> {
     let src = std::fs::read_to_string(p)?;
-    Config::ayristir(&src)
+    Config::parse(&src)
 }
 
 #[cfg(test)]
@@ -135,9 +132,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ornek_config_gecerli() {
+    fn example_config_is_valid() {
         let src = include_str!("../config.example.toml");
-        let cfg = Config::ayristir(src).expect("ornek config ayrisabilmeli");
+        let cfg = Config::parse(src).expect("the example config must parse");
         assert_eq!(cfg.hotkey, ".");
         assert_eq!(cfg.league, "Standard");
         assert_eq!(cfg.ttl_hours, 24);
@@ -145,33 +142,33 @@ mod tests {
     }
 
     #[test]
-    fn varsayilanlar_kullanilir() {
-        let cfg = Config::ayristir("").unwrap();
+    fn defaults_are_used() {
+        let cfg = Config::parse("").unwrap();
         assert_eq!(cfg.hotkey, ".");
         assert_eq!(cfg.league, "Standard");
     }
 
     #[test]
-    fn bos_hotkey_reddedilir() {
-        let err = Config::ayristir("[hotkey]\nkey = \"\"").unwrap_err();
+    fn empty_hotkey_is_rejected() {
+        let err = Config::parse("[hotkey]\nkey = \"\"").unwrap_err();
         assert!(format!("{err}").contains("hotkey.key"));
     }
 
     #[test]
-    fn temas_bilgisi_olmayan_user_agent_reddedilir() {
-        let err = Config::ayristir("[api]\nuser_agent = \"birsey\"").unwrap_err();
+    fn user_agent_without_contact_is_rejected() {
+        let err = Config::parse("[api]\nuser_agent = \"something\"").unwrap_err();
         assert!(format!("{err}").contains("contact:"));
     }
 
     #[test]
-    fn lig_yolu_kodlanir() {
-        let cfg = Config::ayristir("[league]\nname = \"HC Standard\"").unwrap();
+    fn league_is_url_encoded() {
+        let cfg = Config::parse("[league]\nname = \"HC Standard\"").unwrap();
         let p = cfg.search_path();
-        assert!(p.ends_with("/HC%20Standard"), "yol: {p}");
+        assert!(p.ends_with("/HC%20Standard"), "path: {p}");
     }
 
     #[test]
-    fn bozuk_toml_hata_doner() {
-        assert!(Config::ayristir("[[[").is_err());
+    fn broken_toml_returns_an_error() {
+        assert!(Config::parse("[[[").is_err());
     }
 }
