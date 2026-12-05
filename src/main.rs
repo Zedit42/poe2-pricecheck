@@ -135,7 +135,8 @@ fn cmd_stats_say(c: &Cache) -> Result<()> {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.len() < 2 {
+    // `gui` tek argumanla calisir, digerleri iki arguman ister.
+    if args.is_empty() {
         usage();
     }
 
@@ -153,6 +154,10 @@ fn main() {
             std::process::exit(1);
         }
         return;
+    }
+
+    if args.len() < 2 {
+        usage();
     }
 
     let cache_root = match Cache::default_root() {
