@@ -37,6 +37,9 @@ pub struct Overlay {
     pub capture_error: Option<String>,
     /// Bumped on every edit; the caller asks for a count when it changes.
     dirty: bool,
+    /// Set once the panel window has been pushed to the foreground. Reset on
+    /// every open, because the window is a new one each time.
+    pub front_done: bool,
     opened_at: Option<Instant>,
 }
 
@@ -55,6 +58,7 @@ impl Overlay {
             at: None,
             capture_error: None,
             dirty: false,
+            front_done: false,
             opened_at: None,
         }
     }
@@ -64,6 +68,7 @@ impl Overlay {
     /// `began` is when the hotkey fired, so the number reported is the whole
     /// path: key, clipboard round trip, parse, and first paint.
     pub fn open_with(&mut self, sel: Selection, at: Option<(f32, f32)>, began: Instant) {
+        self.front_done = false;
         self.boxes = sel.rows.iter().map(Pair::from_row).collect();
         self.pseudo_boxes = sel
             .pseudo
@@ -110,6 +115,7 @@ impl Overlay {
 
     pub fn close(&mut self) {
         self.open = false;
+        self.front_done = false;
         self.selection = None;
         self.boxes.clear();
         self.pseudo_boxes.clear();

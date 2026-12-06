@@ -68,6 +68,8 @@ pub fn rgba(state: State) -> Vec<u8> {
 /// that could be never: the process is asleep by design.
 pub struct Signals {
     pub open: AtomicBool,
+    /// "Show status" was clicked: put the status panel on screen.
+    pub status: AtomicBool,
     pub quit: AtomicBool,
     wake: std::sync::Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
 }
@@ -76,6 +78,7 @@ impl Default for Signals {
     fn default() -> Self {
         Signals {
             open: AtomicBool::new(false),
+            status: AtomicBool::new(false),
             quit: AtomicBool::new(false),
             wake: std::sync::Mutex::new(None),
         }
@@ -86,6 +89,7 @@ impl std::fmt::Debug for Signals {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Signals")
             .field("open", &self.open.load(Ordering::Relaxed))
+            .field("status", &self.status.load(Ordering::Relaxed))
             .field("quit", &self.quit.load(Ordering::Relaxed))
             .finish_non_exhaustive()
     }
@@ -146,12 +150,18 @@ impl Tray {
         let open = MenuItem::new("Open", true, None);
         let status = MenuItem::new("Downloading game data", false, None);
         let hotkey = MenuItem::new(format!("Hotkey: {hotkey_label}"), false, None);
+        // The first-run screen can be dismissed and never found again, so the
+        // current state has to be reachable from here for the rest of the
+        // session. This is the only screen a ready tool can show.
+        let show_status = MenuItem::new("Show status", true, None);
         let quit = MenuItem::new("Quit", true, None);
         let menu = Menu::new();
         menu.append_items(&[
             &open,
             &status,
             &hotkey,
+            &PredefinedMenuItem::separator(),
+            &show_status,
             &PredefinedMenuItem::separator(),
             &quit,
         ])
@@ -176,18 +186,41 @@ impl Tray {
             window_handle_of(&icon)
         ));
 
-        let (open_id, quit_id) = (open.id().clone(), quit.id().clone());
+        let open_id = open.id().clone();
+        let status_id = show_status.id().clone();
+        let quit_id = quit.id().clone();
 
         // Menu events arrive on the platform's menu thread. They only set
         // flags; every other piece of state belongs to the UI thread.
+        //
+        // Every branch is logged. A menu click that produces no reaction could
+        // mean the event never reached this thread, the flag was never read, or
+        // the frame that would read it was never drawn, and without a line per
+        // hop there is no way to tell which.
         let s = signals.clone();
         std::thread::spawn(move || {
             let rx = tray_icon::menu::MenuEvent::receiver();
-            while let Ok(event) = rx.recv() {
-                if event.id == open_id {
-                    s.raise(&s.open);
-                } else if event.id == quit_id {
-                    s.raise(&s.quit);
+            crate::diag::log("tray menu listener started");
+            loop {
+                match rx.recv() {
+                    Ok(event) => {
+                        if event.id == open_id {
+                            crate::diag::log("tray menu: Open clicked");
+                            s.raise(&s.open);
+                        } else if event.id == status_id {
+                            crate::diag::log("tray menu: Show status clicked");
+                            s.raise(&s.status);
+                        } else if event.id == quit_id {
+                            crate::diag::log("tray quit clicked");
+                            s.raise(&s.quit);
+                        } else {
+                            crate::diag::log("tray menu: unhandled item");
+                        }
+                    }
+                    Err(_) => {
+                        crate::diag::log("tray menu listener stopped: channel closed");
+                        return;
+                    }
                 }
             }
         });
@@ -203,6 +236,10 @@ impl Tray {
                     ..
                 } = event
                 {
+                    // The crate shows the menu on left click by default, so
+                    // this also opens the status panel. Logged because the two
+                    // reactions look like one.
+                    crate::diag::log("tray icon: left click");
                     s.raise(&s.open);
                 }
             }

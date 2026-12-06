@@ -14,6 +14,30 @@ use crate::app::Stage;
 pub struct Panels {
     pub tip: bool,
     pub problem: bool,
+    /// The status screen, opened from the tray.
+    ///
+    /// The first-run tip can be dismissed for good, and once it is gone there is
+    /// nothing on screen that says what the tool is doing: whether the data is
+    /// there, what the hotkey is, where the log is. Without this the only way to
+    /// find out was to close it and start again.
+    pub status: bool,
+}
+
+/// Everything the status screen shows. Collected on the UI thread because it
+/// mixes state, the hotkey and the filesystem, and tested on its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Status {
+    /// One line: "ready", "downloading game data (2/3)", or the problem.
+    pub state: String,
+    pub hotkey: String,
+    /// Data files on disk, as a sentence.
+    pub data: String,
+    /// The last capture, if there was one.
+    pub last_capture: Option<String>,
+    /// Where the log is. The user cannot be expected to find it, so it is
+    /// printed here as well as in the log itself.
+    pub log_path: String,
+    pub version: String,
 }
 
 impl Panels {
@@ -23,11 +47,21 @@ impl Panels {
         Panels {
             tip: show_tip,
             problem: false,
+            status: false,
         }
     }
 
     pub fn any_open(&self) -> bool {
-        self.tip || self.problem
+        self.tip || self.problem || self.status
+    }
+
+    /// The tray's "Show status" was clicked.
+    pub fn open_status(&mut self) {
+        self.status = true;
+    }
+
+    pub fn dismiss_status(&mut self) {
+        self.status = false;
     }
 
     /// Follows the launch sequence.
@@ -41,6 +75,9 @@ impl Panels {
                 self.problem = true;
                 self.tip = false;
             }
+            // `status` is not touched by the launch sequence: it is opened and
+            // closed by the user, and a download finishing under it must not
+            // make it vanish.
             Stage::Starting => {
                 self.problem = false;
             }
@@ -52,6 +89,7 @@ impl Panels {
     pub fn dismiss_all(&mut self) {
         self.tip = false;
         self.problem = false;
+        self.status = false;
     }
 
     /// The user closed the tip. Returns whether the choice should be saved.
@@ -125,6 +163,33 @@ mod tests {
         let mut p = Panels::new(true);
         assert!(p.dismiss_tip(true), "tick: the answer is remembered");
         assert!(!p.tip);
+    }
+
+    /// The status screen is the only way back to the instructions once the tip
+    /// has been dismissed, so nothing in the launch sequence may close it.
+    #[test]
+    fn the_status_screen_survives_the_launch_sequence() {
+        let mut p = Panels::new(false);
+        p.open_status();
+        assert!(p.any_open());
+        p.on_stage(&Stage::Downloading { done: 1, of: 3 });
+        p.on_stage(&Stage::Ready);
+        assert!(p.status, "a download finishing must not close it");
+        p.on_stage(&Stage::Failed(Problem::NoNetwork));
+        assert!(p.status, "a failure must not close it either");
+        p.dismiss_status();
+        assert!(!p.status);
+        // The failure panel is a separate thing and is still open on purpose:
+        // the assertion is about the status screen, not about the whole set.
+        assert!(p.problem);
+    }
+
+    #[test]
+    fn the_hotkey_closes_the_status_screen_too() {
+        let mut p = Panels::new(false);
+        p.open_status();
+        p.dismiss_all();
+        assert!(!p.status, "the panel on screen is in the way of the item");
     }
 
     #[test]

@@ -59,7 +59,9 @@ pub struct App {
     pub stage: Stage,
     pub tip: Tip,
     pub hotkey_label: String,
-    /// One line per capture: what was seen, so the user knows it worked.
+    /// One line per capture. Read by the status screen, which is the only
+    /// place a result is shown now that there is no main window. Kept short and
+    /// newest first.
     pub recent: Vec<String>,
     pub started: Instant,
     pub capturing: bool,

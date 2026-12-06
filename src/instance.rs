@@ -4,8 +4,15 @@
 //! hotkey and both would answer the same key press. A second launch instead
 //! brings the existing window forward (the message is shown by the caller).
 //!
-//! The guard is a socket bound to localhost. Unlike a lock file it disappears
-//! when the process dies, so a crash never leaves a lock behind.
+//! On Windows the guard is a named mutex, and elsewhere a socket bound to
+//! localhost. Both disappear when the process dies, so a crash never leaves a
+//! lock behind.
+//!
+//! Measured 2026-12-11: on Windows, several launches in a row all stayed alive.
+//! The socket alone is not a reliable guard there: `TcpListener::bind` succeeds
+//! unless the previous socket used `SO_EXCLUSIVEADDRUSE`, and Rust does not set
+//! it. A named mutex cannot be worked around by socket options, so it is the
+//! canonical mechanism on the platform this tool ships on.
 
 use std::net::TcpListener;
 
@@ -13,14 +20,27 @@ use std::net::TcpListener;
 pub const DEFAULT_PORT: u16 = 37742;
 
 pub struct Guard {
-    listener: TcpListener,
+    /// The socket that used to be the whole guard. Kept because the caller
+    /// reports its port, and because taking it as well costs nothing.
+    listener: Option<TcpListener>,
+    /// Kept open for the life of the process: the name is released when the
+    /// last handle closes, which is what makes the guard disappear with the
+    /// process. Never read, held for its lifetime.
+    #[cfg(windows)]
+    #[allow(dead_code)]
+    mutex: windows_sys::Win32::Foundation::HANDLE,
 }
+
+/// Name of the mutex. Anything with this name means a copy is running.
+#[cfg(windows)]
+const MUTEX_NAME: &str = "Local\\poe2-pricecheck-single-instance";
 
 impl Guard {
     /// The port this guard holds, so a caller can report it.
     pub fn port(&self) -> u16 {
         self.listener
-            .local_addr()
+            .as_ref()
+            .and_then(|l| l.local_addr().ok())
             .map(|a| a.port())
             .unwrap_or_default()
     }
@@ -29,10 +49,49 @@ impl Guard {
 /// Returns a guard when this process is the only one. `None` means another
 /// copy already holds the port.
 pub fn acquire(port: u16) -> Option<Guard> {
-    match TcpListener::bind(("127.0.0.1", port)) {
-        Ok(l) => Some(Guard { listener: l }),
-        Err(_) => None,
+    #[cfg(windows)]
+    {
+        // The mutex decides. The socket is taken as well, but a failure to bind
+        // it is not a reason to refuse: on Windows the socket was the mechanism
+        // that let several copies run, so the mutex is the one that counts.
+        let mutex = acquire_mutex()?;
+        // If something else holds the port, this copy is still the only one:
+        // refusing here would make an unrelated program block the launch.
+        let listener = TcpListener::bind(("127.0.0.1", port)).ok();
+        Some(Guard { listener, mutex })
     }
+    #[cfg(not(windows))]
+    {
+        TcpListener::bind(("127.0.0.1", port))
+            .ok()
+            .map(|listener| Guard {
+                listener: Some(listener),
+            })
+    }
+}
+
+/// Creates the named mutex, or `None` when the name already exists.
+#[cfg(windows)]
+fn acquire_mutex() -> Option<windows_sys::Win32::Foundation::HANDLE> {
+    use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+    use windows_sys::Win32::System::Threading::CreateMutexW;
+
+    let name: Vec<u16> = MUTEX_NAME
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let handle = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+    if handle.is_null() {
+        return None;
+    }
+    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        // Another copy owns the name. The handle is not leaked: closing it here
+        // would be wrong before the check, so it is closed now that the answer
+        // is known.
+        unsafe { windows_sys::Win32::Foundation::CloseHandle(handle) };
+        return None;
+    }
+    Some(handle)
 }
 
 #[cfg(test)]

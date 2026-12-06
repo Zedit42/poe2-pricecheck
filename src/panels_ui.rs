@@ -5,7 +5,7 @@
 
 use crate::app::{App, Stage};
 use crate::overlay_ui::{panel_frame, PLACEHOLDER_AT};
-use crate::panels::Panels;
+use crate::panels::{Panels, Status};
 use eframe::egui;
 
 /// What the user asked for in a panel.
@@ -144,6 +144,77 @@ pub fn draw_problem(ctx: &egui::Context, app: &App, panels: &mut Panels) -> Opti
     Some(answer.unwrap_or(Dismissal::Close))
 }
 
+/// Draws the status screen. It is the only window a ready tool can show, so it
+/// is plain text: what the tool is doing, what the hotkey is, where the log is.
+pub fn draw_status(ctx: &egui::Context, panels: &mut Panels, status: &Status) -> Option<Dismissal> {
+    if !panels.status {
+        return None;
+    }
+    let mut answer = None;
+
+    let builder = egui::ViewportBuilder::default()
+        .with_title("poe2-pricecheck status")
+        .with_inner_size([440.0, 300.0])
+        .with_position(PLACEHOLDER_AT)
+        .with_decorations(false)
+        .with_always_on_top()
+        .with_taskbar(false)
+        .with_resizable(false)
+        .with_active(true);
+
+    ctx.show_viewport_immediate(
+        egui::ViewportId::from_hash_of("status"),
+        builder,
+        |ctx, _class| {
+            egui::CentralPanel::default()
+                .frame(panel_frame())
+                .show(ctx, |ui| {
+                    ui.heading(format!("poe2-pricecheck {}", status.version));
+                    ui.add_space(6.0);
+
+                    egui::Grid::new("status").num_columns(2).show(ui, |ui| {
+                        ui.label("State");
+                        ui.label(egui::RichText::new(&status.state).strong());
+                        ui.end_row();
+
+                        ui.label("Hotkey");
+                        ui.label(format!(
+                            "press {} with an item under the cursor",
+                            status.hotkey
+                        ));
+                        ui.end_row();
+
+                        ui.label("Game data");
+                        ui.label(&status.data);
+                        ui.end_row();
+
+                        ui.label("Last capture");
+                        ui.label(status.last_capture.as_deref().unwrap_or("none yet"));
+                        ui.end_row();
+                    });
+
+                    ui.add_space(8.0);
+                    ui.label(egui::RichText::new("Log file").strong());
+                    ui.label(egui::RichText::new(&status.log_path).monospace().small());
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Close").clicked() {
+                            answer = Some(Dismissal::Close);
+                        }
+                    });
+                });
+
+            if ctx.input(|i| i.key_pressed(egui::Key::Escape))
+                || ctx.input(|i| i.viewport().close_requested())
+            {
+                answer = Some(Dismissal::Close);
+            }
+        },
+    );
+
+    answer
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -175,6 +246,42 @@ mod tests {
             let _ = draw_tip(ctx, &mut app, &mut panels);
         });
         assert!(panels.tip, "a frame without a click leaves the tip open");
+    }
+
+    #[test]
+    fn the_status_screen_draws_and_stays_open_without_a_click() {
+        let ctx = egui::Context::default();
+        let mut panels = Panels::new(false);
+        panels.open_status();
+        let status = Status {
+            state: "ready".into(),
+            hotkey: ".".into(),
+            data: "all three files present".into(),
+            last_capture: None,
+            log_path: "/tmp/pricecheck.log".into(),
+            version: "0.4.0".into(),
+        };
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            assert!(draw_status(ctx, &mut panels, &status).is_none());
+        });
+        assert!(panels.status, "a frame without a click leaves it open");
+    }
+
+    #[test]
+    fn a_closed_status_screen_draws_nothing() {
+        let ctx = egui::Context::default();
+        let mut panels = Panels::new(false);
+        let status = Status {
+            state: "ready".into(),
+            hotkey: ".".into(),
+            data: "-".into(),
+            last_capture: None,
+            log_path: "-".into(),
+            version: "0.4.0".into(),
+        };
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            assert!(draw_status(ctx, &mut panels, &status).is_none());
+        });
     }
 
     #[test]

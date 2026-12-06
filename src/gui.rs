@@ -118,6 +118,15 @@ pub struct Ui {
     pressed: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Set once the tool window style has been applied and logged.
     style_done: bool,
+    /// The root window's native handle, from `CreationContext`.
+    ///
+    /// This is the root of the "Quit does nothing" bug and of the panel never
+    /// coming to the front: eframe offers no way to act on a window from the
+    /// app, but it does hand out the handle once, at creation.
+    root_hwnd: isize,
+    /// Set when the tray asked to quit. Quitting posts `WM_CLOSE` to the root
+    /// window; see `win_style::post_close`.
+    quitting: bool,
     /// Frames drawn since the event loop came up. eframe makes the root window
     /// visible after the first frame (it keeps it hidden until something has
     /// been painted), so the window is hidden again once, immediately after.
@@ -142,6 +151,7 @@ impl Ui {
         tray_visible: bool,
         index: crate::worker::SharedIndex,
         ctx: &egui::Context,
+        root_hwnd: isize,
     ) -> (Ui, Sender<Msg>, Receiver<Action>) {
         let (tx, rx) = channel();
         let (action_tx, action_rx) = channel();
@@ -245,6 +255,8 @@ impl Ui {
                 last_press: None,
                 pressed,
                 style_done: false,
+                root_hwnd,
+                quitting: false,
                 frames: 0,
                 demo: None,
                 demo_open: false,
@@ -307,9 +319,30 @@ impl Ui {
 
         // Tray clicks arrive on another thread as flags.
         if crate::tray::Signals::take(&self.signals.quit) {
+            // Two ways out, both logged. `ViewportCommand::Close` works on
+            // macOS (measured: the loop ends one frame later), so it is not
+            // known to be the reason the Windows Quit did nothing; the native
+            // `WM_CLOSE` is issued beside it because it is the path the window
+            // manager itself uses. The two log lines separate the possible
+            // failures: no "shutting down" means the flag was never read.
+            diag::log("shutting down (tray quit)");
             self.quit_requested
                 .store(true, std::sync::atomic::Ordering::SeqCst);
+            self.quitting = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            diag::log(&format!(
+                "posted WM_CLOSE to the root window: {}",
+                if crate::win_style::post_close(self.root_hwnd) {
+                    "yes"
+                } else {
+                    "no"
+                }
+            ));
+        }
+        if crate::tray::Signals::take(&self.signals.status) {
+            diag::log("status screen opened");
+            self.panels.open_status();
+            ctx.request_repaint();
         }
         if crate::tray::Signals::take(&self.signals.open) {
             // With no main window, "Open" means the failure panel or the tip,
@@ -352,6 +385,12 @@ impl Ui {
             std::thread::spawn(move || match crate::worker::capture_item(&cfg, &index) {
                 Ok(sel) => {
                     let (matched, total) = sel.matched_and_total();
+                    // Which lines did not resolve. The count was logged, the
+                    // text was not, so every "7/8 matched" needed a second run
+                    // to answer "which one?".
+                    for line in &sel.unmatched {
+                        diag::log(&format!("unmatched mod line: {line}"));
+                    }
                     let summary = format!(
                         "{} | {} | {} rows | {}/{} matched",
                         sel.rarity.map_or("Unknown", |r| r.as_str()),
@@ -401,9 +440,65 @@ impl Ui {
     }
 }
 
+impl Ui {
+    /// Whether this frame has anything to put on screen.
+    ///
+    /// The first few frames are always drawn: they are what makes the window
+    /// exist and get painted, and the log counts them. After that a frame is
+    /// drawn only when something is open.
+    fn should_draw(&self) -> bool {
+        self.frames < 5 || self.overlay.open || self.panels.any_open() || self.quitting
+    }
+
+    /// Everything the status screen shows, gathered where it can be tested.
+    fn status_snapshot(&self) -> crate::panels::Status {
+        let data = match &self.app.stage {
+            Stage::Starting => "checking".to_string(),
+            Stage::Downloading { done, of } => format!("downloading ({done}/{of})"),
+            Stage::Ready => "all three files present".to_string(),
+            Stage::Failed(_) => "missing; press Retry".to_string(),
+        };
+        crate::panels::Status {
+            state: self.app.status_line(),
+            hotkey: self.app.hotkey_label.clone(),
+            data,
+            last_capture: self.app.recent.first().cloned(),
+            log_path: crate::diag::log_path()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| "(no log file)".to_string()),
+            version: env!("CARGO_PKG_VERSION").to_string(),
+        }
+    }
+
+    /// The handle of the panel window, if one is on screen.
+    fn panel_hwnd(&self) -> Option<isize> {
+        if !self.overlay.open {
+            return None;
+        }
+        #[cfg(windows)]
+        {
+            crate::win_style::find_panel(self.root_hwnd)
+        }
+        #[cfg(not(windows))]
+        {
+            None
+        }
+    }
+}
+
 impl eframe::App for Ui {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.pump(ctx);
+
+        // Nothing on screen means nothing to draw. eframe asks for a frame on
+        // every wake-up it thinks is relevant, and a frame costs a full repaint
+        // of a window nobody is looking at. Everything that can change the
+        // state calls `request_repaint` by itself (hotkey thread, tray thread,
+        // price thread), so skipping here cannot lose an update; without it the
+        // idle cost was measured at 0.6 to 0.9 % of one core on macOS.
+        if !self.should_draw() {
+            return;
+        }
 
         // Nothing is repainted unless something happened. There is no tick:
         // an idle process with no window on screen has no reason to wake up.
@@ -449,11 +544,17 @@ impl eframe::App for Ui {
 
         if !self.style_done {
             // The root window exists by now. Marking it a tool window keeps it
-            // out of Alt+Tab while it is hidden, and the panel inherits the
-            // same treatment on the next pass.
+            // out of Alt+Tab, and the panel gets the same treatment on the next
+            // pass.
             self.style_done = true;
+            let root = crate::win_style::apply_root(self.root_hwnd);
+            diag::log(&format!(
+                "tool window style: root {} (hwnd={:#x})",
+                root.line(),
+                self.root_hwnd
+            ));
             let n = crate::win_style::apply();
-            diag::log(&format!("tool window style applied to {n} window(s)"));
+            diag::log(&format!("tool window style: process {}", n.line()));
             // The shell may need a moment; ask again now that the loop has run.
             if let Some(t) = &self.tray {
                 t.probe("after the first frames");
@@ -493,6 +594,12 @@ impl eframe::App for Ui {
                 }
             }
         }
+        let status = self.status_snapshot();
+        if let Some(d) = panels_ui::draw_status(ctx, &mut self.panels, &status) {
+            let _ = d;
+            self.panels.dismiss_status();
+            diag::log("status screen closed");
+        }
         if let Some(d) = panels_ui::draw_problem(ctx, &self.app, &mut self.panels) {
             match d {
                 Dismissal::Retry => {
@@ -507,7 +614,28 @@ impl eframe::App for Ui {
         // The tool window style has to be re-applied when a viewport appears:
         // egui creates a fresh native window for each one.
         if self.overlay.open || self.panels.any_open() {
-            crate::win_style::apply();
+            let r = crate::win_style::apply();
+            if r.applied > 0 {
+                diag::log(&format!("tool window style: process {}", r.line()));
+            }
+        }
+
+        // The panel has to end up in front of a borderless game window.
+        // `always_on_top` only sets WS_EX_TOPMOST, which keeps the panel above
+        // in the z-order but does not take focus from the game. Done once per
+        // open, from the first frame that has the window on screen.
+        if self.overlay.open && !self.overlay.front_done {
+            self.overlay.front_done = true;
+            if let Some(h) = self.panel_hwnd() {
+                let ok = crate::win_style::bring_to_front(h);
+                diag::log(&format!(
+                    "panel brought to front: {} (hwnd={:#x})",
+                    if ok { "yes" } else { "no" },
+                    h
+                ));
+            } else {
+                diag::log("panel brought to front: no handle for the panel window");
+            }
         }
     }
 
@@ -577,8 +705,47 @@ pub fn run_with(
             // Created here, on the message-loop thread, so the hotkey and the
             // tray icon can actually receive their events.
             let index: crate::worker::SharedIndex = Default::default();
-            let (mut ui, tx, actions) =
-                Ui::new(&window_cfg, tip_visible, true, index.clone(), &cc.egui_ctx);
+
+            // The root window's native handle, once. eframe offers no way to
+            // act on a window afterwards, and three separate bugs (Quit doing
+            // nothing, the tool-window style reaching 0 windows, the panel
+            // staying behind the game) all needed exactly this.
+            let root_hwnd = {
+                #[cfg(windows)]
+                {
+                    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+                    match cc.window_handle().map(|h| h.as_raw()) {
+                        Ok(RawWindowHandle::Win32(w)) => {
+                            // `hwnd` is already an `isize` on windows-sys 0.59;
+                            // casting would be a clippy error.
+                            let h: isize = w.hwnd.get();
+                            diag::log(&format!("root window handle: {h:#x}"));
+                            h
+                        }
+                        Ok(_) => {
+                            diag::log("root window handle: not a Win32 handle");
+                            0
+                        }
+                        Err(e) => {
+                            diag::log(&format!("root window handle unavailable: {e}"));
+                            0
+                        }
+                    }
+                }
+                #[cfg(not(windows))]
+                {
+                    0isize
+                }
+            };
+
+            let (mut ui, tx, actions) = Ui::new(
+                &window_cfg,
+                tip_visible,
+                true,
+                index.clone(),
+                &cc.egui_ctx,
+                root_hwnd,
+            );
             ui.demo = demo;
             if let Some(limit) = quit_after {
                 // The measurement path closes the application by itself: a

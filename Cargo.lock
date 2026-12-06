@@ -1665,6 +1665,7 @@ dependencies = [
  "eframe",
  "egui",
  "global-hotkey",
+ "raw-window-handle",
  "serde",
  "serde_json",
  "toml",
