@@ -44,8 +44,8 @@ pub fn draw(ctx: &egui::Context, o: &mut Overlay, client: &Client, ui_scale: f32
             // in the tools this replaces.
             let frame = egui::Frame::none()
                 .fill(egui::Color32::from_rgb(24, 25, 28))
-                .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(70, 72, 80)))
-                .inner_margin(egui::Margin::same(10.0));
+                .stroke(egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(70, 72, 80)))
+                .inner_margin(egui::Margin::same(10.0_f32));
             egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
                 body(ui, o, client, ui_scale);
             });

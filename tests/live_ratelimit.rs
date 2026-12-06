@@ -10,13 +10,19 @@
 //! path, the same burst is spread over the windows and no request is refused.
 
 use poe2_pricecheck_lib::config;
+use poe2_pricecheck_lib::diag;
 use poe2_pricecheck_lib::index::Index;
 use poe2_pricecheck_lib::item_class;
 use poe2_pricecheck_lib::parser::{self, ItemClass};
 use poe2_pricecheck_lib::query::{Selection, Spec};
 use poe2_pricecheck_lib::session::Session;
 use poe2_pricecheck_lib::stats::Root;
+use std::sync::Mutex;
 use std::time::Instant;
+
+/// Every wait the session took, as reason lines. Collected here rather than
+/// read back from the log file so the attribution prints with the burst.
+static _UNUSED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 const BURST: usize = 12;
 
@@ -107,6 +113,19 @@ fn a_burst_of_twelve_searches_is_throttled_instead_of_refused() {
         burst_wait.as_millis(),
         session.waited.as_millis()
     );
+    if let Some(path) = diag::log_path() {
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        let waits: Vec<&str> = text.lines().filter(|l| l.contains("wait search")).collect();
+        let tail: Vec<&&str> = waits.iter().rev().take(BURST).collect();
+        println!(
+            "\n  waits attributed by the governor ({} in this log):",
+            waits.len()
+        );
+        for line in tail.into_iter().rev() {
+            println!("    {line}");
+        }
+    }
+
     println!(
         "remaining in the tightest window: search {:?} / fetch {:?}",
         session.search_remaining(),
