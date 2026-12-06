@@ -32,7 +32,8 @@ fn usage() -> ! {
            poe2-pricecheck data --status     cache status\n\
            poe2-pricecheck data --refresh    download and cache the three data files\n\
            poe2-pricecheck data --check      parse and validate the cache\n\
-           poe2-pricecheck gui               open the empty window (artifact proof)\n\
+           poe2-pricecheck gui               start the application (measurement path)\n\
+           \x20                                --demo <file>  --quit-after <seconds>\n\
            poe2-pricecheck stats --count     stats.json counting report\n\
            poe2-pricecheck parse <file>      parse clipboard text (Phase 1)\n\
            poe2-pricecheck parse -           read clipboard text from stdin\n\
@@ -46,8 +47,19 @@ fn usage() -> ! {
     std::process::exit(2)
 }
 
-/// Starts the application: first-run configuration, the window, the tray icon.
-fn start_app() -> ! {
+/// Reads one item from a file and builds the panel's selection. Used only by
+/// `gui --demo`.
+fn demo_selection(file: &str, cfg: &config::Config) -> Selection {
+    let text = std::fs::read_to_string(file).expect("demo file");
+    let cache_root = Cache::default_root().expect("cache root");
+    let cache = Cache::new(cache_root, cfg.ttl_hours);
+    let ix = load_index(&cache).expect("stats cache");
+    let item = parse_item(&text, &ix);
+    Selection::build(&item, &cfg.query)
+}
+
+/// Starts the application: first-run configuration, the event loop, the tray.
+fn start_app(demo: Option<Selection>, quit_after: Option<std::time::Duration>) -> ! {
     // A first launch must not ask the user anything, so the configuration file
     // is written before it is read.
     match config::ensure_default() {
@@ -87,7 +99,7 @@ fn start_app() -> ! {
         cfg.hotkey_label()
     ));
 
-    if let Err(e) = poe2_pricecheck_lib::gui::run(cfg, settings.show_tip) {
+    if let Err(e) = poe2_pricecheck_lib::gui::run_with(cfg, settings.show_tip, demo, quit_after) {
         poe2_pricecheck_lib::diag::log(&format!("window: {e}"));
         eprintln!("could not open the window: {e}");
         std::process::exit(1);
@@ -419,7 +431,7 @@ fn main() {
     // No arguments means a double click: start the application, never a
     // usage screen.
     if args.is_empty() {
-        start_app();
+        start_app(None, None);
     }
 
     // Development subcommands keep their console.
@@ -433,9 +445,22 @@ fn main() {
         }
     };
 
-    // Kept for the measurement scripts: same path as a double click.
+    // Kept for the measurement scripts: same path as a double click. The two
+    // options are how Phase 5 is measured without a game running: put one item
+    // on screen, then close by itself after a fixed time.
     if args[0] == "gui" {
-        start_app();
+        let demo = args
+            .iter()
+            .position(|a| a == "--demo")
+            .and_then(|i| args.get(i + 1))
+            .map(|file| demo_selection(file, &cfg));
+        let quit_after = args
+            .iter()
+            .position(|a| a == "--quit-after")
+            .and_then(|i| args.get(i + 1))
+            .and_then(|s| s.parse::<f64>().ok())
+            .map(std::time::Duration::from_secs_f64);
+        start_app(demo, quit_after);
     }
 
     if args.len() < 2 {

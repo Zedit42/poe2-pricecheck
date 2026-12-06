@@ -1,6 +1,6 @@
 [package]
 name = "poe2-pricecheck"
-version = "0.2.0"
+version = "0.4.0"
 edition = "2021"
 rust-version = "1.92"
 description = "Lightweight Path of Exile 2 price check overlay"
@@ -31,6 +31,7 @@ windows-sys = { version = "0.59", features = [
     "Win32_System_Console",
     "Win32_Storage_FileSystem",
     "Win32_Security",
+    "Win32_System_Threading",
 ] }
 
 [features]

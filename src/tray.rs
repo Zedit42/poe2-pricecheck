@@ -62,15 +62,59 @@ pub fn rgba(state: State) -> Vec<u8> {
 }
 
 /// Flags the tray sets for the UI thread. Nothing else crosses that boundary.
-#[derive(Debug, Default)]
+///
+/// `wake` is how the tray asks for a frame. Without it the flags would only be
+/// read the next time something else caused a repaint, and with no main window
+/// that could be never: the process is asleep by design.
 pub struct Signals {
     pub open: AtomicBool,
     pub quit: AtomicBool,
+    wake: std::sync::Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
+}
+
+impl Default for Signals {
+    fn default() -> Self {
+        Signals {
+            open: AtomicBool::new(false),
+            quit: AtomicBool::new(false),
+            wake: std::sync::Mutex::new(None),
+        }
+    }
+}
+
+impl std::fmt::Debug for Signals {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Signals")
+            .field("open", &self.open.load(Ordering::Relaxed))
+            .field("quit", &self.quit.load(Ordering::Relaxed))
+            .finish_non_exhaustive()
+    }
 }
 
 impl Signals {
     pub fn take(flag: &AtomicBool) -> bool {
         flag.swap(false, Ordering::SeqCst)
+    }
+
+    /// Installs the "please draw a frame" callback. Called from the UI thread
+    /// once, before any tray event can arrive.
+    pub fn set_wake<F: Fn() + Send + Sync + 'static>(&self, f: F) {
+        if let Ok(mut slot) = self.wake.lock() {
+            *slot = Some(Box::new(f));
+        }
+    }
+
+    fn wake(&self) {
+        if let Ok(slot) = self.wake.lock() {
+            if let Some(f) = slot.as_ref() {
+                f();
+            }
+        }
+    }
+
+    fn raise(&self, flag: &AtomicBool) {
+        flag.store(true, Ordering::SeqCst);
+        self.wake();
     }
 }
 
@@ -129,9 +173,9 @@ impl Tray {
             let rx = tray_icon::menu::MenuEvent::receiver();
             while let Ok(event) = rx.recv() {
                 if event.id == open_id {
-                    s.open.store(true, Ordering::SeqCst);
+                    s.raise(&s.open);
                 } else if event.id == quit_id {
-                    s.quit.store(true, Ordering::SeqCst);
+                    s.raise(&s.quit);
                 }
             }
         });
@@ -147,7 +191,7 @@ impl Tray {
                     ..
                 } = event
                 {
-                    s.open.store(true, Ordering::SeqCst);
+                    s.raise(&s.open);
                 }
             }
         });
@@ -221,6 +265,32 @@ mod tests {
             seen.push(s.rgb());
             assert!(!short_status(s).is_empty());
         }
+    }
+
+    #[test]
+    fn raising_a_flag_wakes_the_ui_thread() {
+        use std::sync::atomic::AtomicUsize;
+        let s = new_signals();
+        let woke = std::sync::Arc::new(AtomicUsize::new(0));
+        let counter = woke.clone();
+        s.set_wake(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+        });
+        s.raise(&s.quit);
+        s.raise(&s.open);
+        assert_eq!(woke.load(Ordering::SeqCst), 2, "every flag wakes the ui");
+        assert!(Signals::take(&s.quit));
+        assert!(Signals::take(&s.open));
+    }
+
+    #[test]
+    fn a_flag_without_a_wake_callback_is_still_set() {
+        let s = new_signals();
+        s.raise(&s.open);
+        assert!(
+            Signals::take(&s.open),
+            "no callback must not lose the click"
+        );
     }
 
     #[test]

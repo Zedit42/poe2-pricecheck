@@ -51,17 +51,24 @@ pub struct Governor {
     /// Human-readable name, from the policy header.
     pub policy: String,
     rules: Vec<Rule>,
-    /// Request times per rule, oldest first. Includes hits the server knew
-    /// about but this process did not send (see `own` for those).
-    hits: Vec<VecDeque<Instant>>,
-    /// The subset of `hits` this process really sent. The difference is what
-    /// the server knew and we did not, which is the only honest way to say
-    /// whether a wait is our own doing.
-    own: Vec<VecDeque<Instant>>,
+    /// Hits per rule, oldest first, tagged with who sent them. A hit this
+    /// process did not send is a *phantom*: the server knew about it before we
+    /// ever asked, so its timestamp is unknown and it is stamped at `now`.
+    hits: Vec<VecDeque<Hit>>,
+    /// The `used` value the server last reported, per rule.
+    seen_used: Vec<u32>,
     /// Set when the server reports an exhausted window.
     penalty_until: Option<Instant>,
     /// Requests this governor has sent; for reporting.
     pub sent: u64,
+}
+
+/// One request counted inside a policy window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Hit {
+    at: Instant,
+    /// True when this process sent it. Phantoms are the false ones.
+    ours: bool,
 }
 
 impl Governor {
@@ -70,7 +77,7 @@ impl Governor {
             policy: policy.to_string(),
             rules: Vec::new(),
             hits: Vec::new(),
-            own: Vec::new(),
+            seen_used: Vec::new(),
             penalty_until: None,
             sent: 0,
         }
@@ -81,36 +88,60 @@ impl Governor {
     pub fn observe(&mut self, rules: &[Rule], now: Instant) {
         self.rules = rules.to_vec();
         self.hits.resize_with(self.rules.len(), VecDeque::new);
-        self.own.resize_with(self.rules.len(), VecDeque::new);
+        self.seen_used.resize(self.rules.len(), 0);
 
         for (i, r) in self.rules.iter().enumerate() {
             // Drop hits that have left this rule's window.
             let window = Duration::from_secs(r.window_secs.max(1));
-            while let Some(t) = self.hits[i].front() {
-                if now.duration_since(*t) >= window {
+            while let Some(h) = self.hits[i].front() {
+                if now.duration_since(h.at) >= window {
                     self.hits[i].pop_front();
                 } else {
                     break;
                 }
             }
-            while let Some(t) = self.own[i].front() {
-                if now.duration_since(*t) >= window {
-                    self.own[i].pop_front();
-                } else {
-                    break;
+
+            // The server's count goes *down* when its window rolls over. The
+            // phantoms this governor invented stay put unless they are trimmed
+            // here, and then the governor waits for room the server has
+            // already granted: measured 2026-12-08 as one 38.9 s wait that no
+            // rule justified.
+            //
+            // The number of hits that disappeared is `previous - used`. Only
+            // phantoms are dropped, never our own requests (the server counted
+            // those), and never below the count the server just reported.
+            let previous = self.seen_used[i];
+            if previous > r.used {
+                let mut drop = (previous - r.used) as usize;
+                let floor = r.used as usize;
+                while drop > 0 && self.hits[i].len() > floor {
+                    match self.hits[i].iter().position(|h| !h.ours) {
+                        Some(pos) => {
+                            self.hits[i].remove(pos);
+                            drop -= 1;
+                        }
+                        None => break,
+                    }
                 }
             }
+            self.seen_used[i] = r.used;
+
             // The server may know about requests we did not send: another
             // program, or an earlier run of this one. Their timestamps are
             // unknown, so they are placed at `now` — the worst case. Assuming
             // they are old would let this client overrun the window and earn a
             // real block, which costs far more than the seconds saved.
-            if r.used as usize > self.hits[i].len() {
-                let missing = r.used as usize - self.hits[i].len();
+            let known = self.hits[i].len();
+            if r.used as usize > known {
+                let missing = r.used as usize - known;
                 for _ in 0..missing {
-                    self.hits[i].push_front(now);
+                    self.hits[i].push_front(Hit {
+                        at: now,
+                        ours: false,
+                    });
                 }
             }
+
             // Only an active penalty blocks. A full window (`used == max`)
             // resolves when the oldest hit leaves it, which `wait()` computes
             // from the sliding window itself.
@@ -176,16 +207,16 @@ impl Governor {
             let Some(ring) = self.hits.get(i) else {
                 continue;
             };
-            let active: Vec<&Instant> = ring
+            let active: Vec<&Hit> = ring
                 .iter()
-                .filter(|t| now.duration_since(**t) < window)
+                .filter(|h| now.duration_since(h.at) < window)
                 .collect();
             if active.len() < r.max as usize {
                 continue;
             }
             // Full: the request may go out when the oldest one leaves the
             // window.
-            let oldest = *active[0];
+            let oldest = active[0].at;
             let free_at = oldest + window;
             let delta = free_at.saturating_duration_since(now);
             let unseen = (r.used as usize).saturating_sub(self.sent_in_window(i, now));
@@ -202,18 +233,17 @@ impl Governor {
         worst
     }
 
-    /// Hits inside this rule's window that came from `record`, i.e. requests
-    /// this process really sent.
+    /// Hits inside this rule's window that this process really sent.
     fn sent_in_window(&self, i: usize, now: Instant) -> usize {
         let Some(r) = self.rules.get(i) else {
             return 0;
         };
         let window = Duration::from_secs(r.window_secs.max(1));
-        self.own
+        self.hits
             .get(i)
             .map(|ring| {
                 ring.iter()
-                    .filter(|t| now.duration_since(**t) < window)
+                    .filter(|h| h.ours && now.duration_since(h.at) < window)
                     .count()
             })
             .unwrap_or(0)
@@ -223,21 +253,43 @@ impl Governor {
     pub fn record(&mut self, now: Instant) {
         self.sent += 1;
         for (i, r) in self.rules.iter().enumerate() {
-            if let Some(ring) = self.own.get_mut(i) {
-                ring.push_back(now);
-            }
-            if let Some(ring) = self.hits.get_mut(i) {
-                ring.push_back(now);
-                let window = Duration::from_secs(r.window_secs.max(1));
-                while let Some(t) = ring.front() {
-                    if now.duration_since(*t) >= window {
-                        ring.pop_front();
-                    } else {
-                        break;
-                    }
+            let Some(ring) = self.hits.get_mut(i) else {
+                continue;
+            };
+            ring.push_back(Hit {
+                at: now,
+                ours: true,
+            });
+            let window = Duration::from_secs(r.window_secs.max(1));
+            while let Some(h) = ring.front() {
+                if now.duration_since(h.at) >= window {
+                    ring.pop_front();
+                } else {
+                    break;
                 }
             }
         }
+    }
+
+    /// Hits the governor is counting for rule `i` at `now`. Test hook: the
+    /// trimming rule is only checkable if the count can be read back.
+    #[cfg(test)]
+    fn counted(&self, i: usize, now: Instant) -> usize {
+        let window = Duration::from_secs(self.rules[i].window_secs.max(1));
+        self.hits[i]
+            .iter()
+            .filter(|h| now.duration_since(h.at) < window)
+            .count()
+    }
+
+    /// How many of those hits came from somebody else.
+    #[cfg(test)]
+    fn unseen(&self, i: usize, now: Instant) -> usize {
+        let window = Duration::from_secs(self.rules[i].window_secs.max(1));
+        self.hits[i]
+            .iter()
+            .filter(|h| !h.ours && now.duration_since(h.at) < window)
+            .count()
     }
 
     /// Remaining requests in the tightest rule, for the status line.
@@ -246,8 +298,8 @@ impl Governor {
             .iter()
             .enumerate()
             .map(|(i, r)| {
-                let used = self.hits.get(i).map(|h| h.len()).unwrap_or(0) as u32;
-                r.max.saturating_sub(used.max(r.used.min(r.max)))
+                let counted = self.hits.get(i).map(|h| h.len()).unwrap_or(0) as u32;
+                r.max.saturating_sub(counted.max(r.used.min(r.max)))
             })
             .min()
     }
@@ -538,14 +590,15 @@ mod tests {
         );
     }
 
-    /// A defect, measured here so the fix can be checked against it.
+    /// The fix for the measurement above.
     ///
-    /// The server's own count can go *down* when its window rolls over. The
-    /// phantoms this governor synthesised stay put, so the governor keeps
-    /// waiting for room the server has already granted. Observed in the live
-    /// burst on 2026-12-08 as one 38.9 s wait that no rule justified.
+    /// The server's own count goes *down* when its window rolls over. The
+    /// phantoms this governor synthesised are trimmed by the same amount, so
+    /// the governor stops waiting for room the server has already granted.
+    /// Before the fix this waited a whole 60 s window for nothing; the live
+    /// burst on 2026-12-08 showed it as one 38.9 s wait no rule justified.
     #[test]
-    fn a_phantom_outlives_the_server_count_that_created_it() {
+    fn a_rolled_over_server_count_clears_the_phantoms_it_created() {
         let mut g = Governor::new("trade-search-request-limit");
         let t0 = Instant::now();
         let mut rules = search_rules();
@@ -559,9 +612,54 @@ mod tests {
         rolled[1].used = 3;
         g.observe(&rolled, later);
         assert!(
-            g.wait_reason(later).is_some(),
-            "DEFECT: the server granted room, the governor still waits"
+            g.wait_reason(later).is_none(),
+            "the server granted room, so the phantoms have to go with it"
         );
+        assert!(g.wait(later).is_zero());
+        assert_eq!(g.counted(1, later), 3, "exactly the server's count is left");
+    }
+
+    /// Trimming must never remove a request this process sent: the server
+    /// counted it, so its room is really spent.
+    #[test]
+    fn trimming_phantoms_never_removes_our_own_requests() {
+        let mut g = Governor::new("trade-search-request-limit");
+        let t0 = Instant::now();
+        g.observe(&search_rules(), t0);
+        for i in 0..5 {
+            g.record(t0 + Duration::from_millis(i));
+        }
+        // The server reports only two, which is less than we sent. Our five
+        // hits stay put: the server's count is a floor, not a ceiling.
+        let mut rolled = search_rules();
+        rolled[0].used = 2;
+        g.observe(&rolled, t0 + Duration::from_millis(10));
+        assert_eq!(
+            g.counted(0, t0 + Duration::from_millis(20)),
+            5,
+            "five requests we really sent are five spent slots"
+        );
+        assert!(
+            g.wait_reason(t0 + Duration::from_millis(20)).is_some(),
+            "our own traffic still fills the window"
+        );
+    }
+
+    /// A phantom that the server still counts is not trimmed. Only the
+    /// difference between two reports is removed.
+    #[test]
+    fn a_phantom_the_server_still_counts_stays() {
+        let mut g = Governor::new("trade-search-request-limit");
+        let t0 = Instant::now();
+        let mut rules = search_rules();
+        rules[1].used = 15;
+        g.observe(&rules, t0);
+        let later = t0 + Duration::from_secs(2);
+        let mut same = search_rules();
+        same[1].used = 15;
+        g.observe(&same, later);
+        assert_eq!(g.unseen(1, later), 15, "still fifteen of fifteen spent");
+        assert!(g.wait_reason(later).is_some());
     }
 
     /// The 21600 s window is not the cause of the 58 s burst, and this says so

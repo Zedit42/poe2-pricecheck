@@ -13,6 +13,23 @@ use crate::query::Row;
 use eframe::egui;
 use std::time::Instant;
 
+/// Where a panel opens when there is no cursor position to anchor to. Only
+/// the tip and the failure panel use it; the price check always has one.
+pub const PLACEHOLDER_AT: egui::Pos2 = egui::pos2(80.0, 80.0);
+
+/// The frame every panel shares: opaque, one pixel border, no rounding. A
+/// translucent overlay over a game is hard to read, and per-pixel alpha is
+/// what costs GPU time in the tools this replaces.
+pub fn panel_frame() -> egui::Frame {
+    egui::Frame::none()
+        .fill(egui::Color32::from_rgb(24, 25, 28))
+        .stroke(egui::Stroke::new(
+            1.0_f32,
+            egui::Color32::from_rgb(70, 72, 80),
+        ))
+        .inner_margin(egui::Margin::same(10.0_f32))
+}
+
 /// Draws the panel if it is open.
 pub fn draw(ctx: &egui::Context, o: &mut Overlay, client: &Client, ui_scale: f32) {
     if !o.open {
@@ -42,16 +59,11 @@ pub fn draw(ctx: &egui::Context, o: &mut Overlay, client: &Client, ui_scale: f32
             // Panel background: opaque on purpose. A translucent overlay over a
             // game is hard to read, and per-pixel alpha is what costs GPU time
             // in the tools this replaces.
-            let frame = egui::Frame::none()
-                .fill(egui::Color32::from_rgb(24, 25, 28))
-                .stroke(egui::Stroke::new(
-                    1.0_f32,
-                    egui::Color32::from_rgb(70, 72, 80),
-                ))
-                .inner_margin(egui::Margin::same(10.0_f32));
-            egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
-                body(ui, o, client, ui_scale);
-            });
+            egui::CentralPanel::default()
+                .frame(panel_frame())
+                .show(ctx, |ui| {
+                    body(ui, o, client, ui_scale);
+                });
 
             let first = ctx.input(|i| i.time) > 0.0;
             if first && o.open_ms.is_none() {
