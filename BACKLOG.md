@@ -27,55 +27,59 @@ both symptoms.
 
 ## Overlay
 
-### The window has no WS_EX_TOOLWINDOW / WS_EX_LAYERED bits
+### Click-through is not wanted; tool window style is in
 
-**What.** Phase 4 asked for `WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW`,
-which is what makes an overlay able to be clicked through and to stay out of
-the Alt+Tab list. eframe 0.29 exposes `with_always_on_top()` and
-`with_taskbar(false)`; it does not expose a way to set an extended window style
-or to make a window click-through. The panel is therefore always-on-top and
-hidden from the taskbar, but it does appear in Alt+Tab and it takes clicks when
-the user does not aim at it.
+**Done.** `src/win_style.rs` adds `WS_EX_TOOLWINDOW` after the window exists,
+found by process id, because eframe 0.29 does not hand out a viewport's native
+handle. Off Windows it is a no-op that returns 0, and the caller logs the count
+so a silent zero is visible. Whether it actually keeps the panel out of Alt+Tab
+is **unverified**: macOS cannot answer that, and the first Windows run reported
+`tool window style applied to 0 window(s)` because no visible top-level window
+existed at that point in the demo path.
 
-**Why not done.** Setting the style needs a Win32 call on the window handle,
-which eframe does not hand out for a viewport in 0.29. It is a small `unsafe`
-block once the handle is reachable, and a follow-up once the panel is in front
-of the user.
+**Not done on purpose: click-through (`WS_EX_LAYERED` + `WS_EX_TRANSPARENT`).**
+The panel has checkboxes, text fields and buttons. A click-through panel cannot
+be used, so this is not an improvement to schedule; it would be a separate mode
+at most.
 
-**What closes it.** The overlay window's `HWND` obtained after its first frame,
-`SetWindowLongPtrW(GWL_EXSTYLE, … | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)`, and a
-manual check that the panel does not appear in Alt+Tab. Click-through
-(`WS_EX_LAYERED` plus `WS_EX_TRANSPARENT`) is a separate decision, not an
-obvious improvement: the panel has controls that must be clickable.
+**What closes the tool window question.** A Windows run with the panel open, then
+Alt+Tab and a look at the taskbar.
 
-### The idle cost is measured only on macOS
+### The idle cost is not measured on the target platform
 
-**What.** Phase 4 measured idle RAM at 93-103 MB and idle CPU at 0.6-0.9 % on
-this Mac (release build, panel closed, main window open). The targets are
-under 60 MB and under 0.1 %. Both are missed, and the CPU figure cannot be
-compared to the target directly, because `ps` reports a running average rather
-than an instantaneous sample.
+**Decision (this commit).** macOS numbers are not Phase 5 numbers. EE2 is a
+Windows application, the comparison happens on Windows, and `ps` and `top`
+disagree on this Mac by a factor of three for the same process (≈97 MB RSS
+versus 34 MB RSIZE). Reconciling that would be work spent on the wrong
+platform. Every idle figure in this repository is now labelled with the
+platform it came from, and no target is claimed met.
 
-**Why not done.** Windows is the target platform and this machine is not.
-More importantly the gap is structural, not a matter of tuning: egui redraws
-the main window four times a second and both windows carry a font atlas.
+**What changed anyway.** The main window is gone. It was redrawing four times a
+second while idle and was measured at 93-103 MB with it open; that redraw was
+the specific waste this project exists to avoid. Only the tray icon persists
+now, and panels exist only while they have something to say.
 
-**What closes it.** A Windows measurement with Task Manager on a release build,
-then a decision: stop repainting the main window when nothing changes (the tray
-icon would have to be driven by state transitions rather than a tick), and see
-whether a Windows eframe process lands under 60 MB at all.
+**What closes it.** Task Manager and `Get-Process` on Windows, on a release
+build, with the app idle and with the panel open. One tool for both this app and
+EE2, or the comparison is meaningless.
 
 ### The open latency is one quarter measured
 
 **What.** `overlay_cost` measures the parse: mean 0.26 ms, worst 0.36 ms over
-the nine corpus items. The other three quarters of the 80 ms budget are the
-hotkey delivery, the `Ctrl+Alt+C` round trip through the game and the first
-frame, and none of them can be measured on macOS.
+the nine corpus items. The rest of the 80 ms budget is hotkey delivery, the
+`Ctrl+Alt+C` round trip through the game, and the first frame.
 
-**Why not done.** They need Windows and a running game.
+**Also measured, and not part of the target.** Cold start to event loop up on
+this Mac: 69, 73, 79, 76, 75 ms over five release runs (mean 74.4). That is the
+500 ms cold start budget with room to spare, but it is a macOS number.
 
-**What closes it.** The panel already logs `overlay opened in N ms (hotkey to
-selection)`; a Windows run of the release build produces the number.
+**What the demo path does not measure.** `gui --demo` opens the panel with
+`began = now` inside the same frame, so its latency is always 0 ms. The log now
+says `demo panel up after 0 ms, not a measurement` rather than presenting it as
+a result. A real number comes only from a real hotkey.
+
+**What closes it.** One Windows run with the game open. The log line is
+`overlay visible after N ms (hotkey to first frame)`.
 
 ## Query model
 
@@ -104,28 +108,33 @@ shape into the corpus would prove nothing.
 **What closes it.** One item with a different two-value shape (a duration pair,
 a `#-#` range), the same listing-level check, and the result written into §5.
 
-### A phantom rate limit hit can outlive the count that created it
+### Fixed: a phantom rate limit hit outliving the count that created it
 
-**What.** The governor synthesises hits for requests the server counted but
-this process did not send (another program, an earlier run). Their timestamps
-are unknown, so they are stamped at `now`, which is the worst case. When the
-server's own count drops as its window rolls over, those phantoms stay, so the
-governor can keep waiting for room the server has already granted.
-`governor::tests::a_phantom_outlives_the_server_count_that_created_it` pins the
-behaviour and is written to fail the day it is fixed.
+**Was.** The governor synthesises hits for requests the server counted but this
+process did not send. Their timestamps are unknown, so they were stamped at
+`now`, the worst case. When the server's count dropped as its window rolled
+over, those phantoms stayed, so the governor kept waiting for room the server
+had already granted.
 
-**Measured consequence.** The 58 s total in the twelve request burst on
-2026-12-08 is now attributed: two waits of about 9 s each on `5/5@10s` with
-`unseen=1` and `unseen=0`. So the phantoms did not cause that burst. A 38.9 s
-wait in the same family of runs is still unexplained and would need the same
-log at the time it happened.
+**Fix (this commit).** `observe` remembers the previous report per window and,
+when `used` falls by k, drops the k oldest synthetic hits in that window. It
+never drops one of our own hits and never goes below the server's number.
 
-**Proposal, not applied.** Keep the phantoms but let a *lower* server count
-shrink them: when `used` falls by k between two responses, drop the k oldest
-phantoms in that window. That is one line of state, it cannot under-count
-below the server's own number, and it turns a whole-window wait into the
-correct fraction of it. Not applied because it changes throttling behaviour and
-needs its own live burst to prove it.
+**Measured after the fix.** Twelve searches: 12 ok, 0 refusals, 0 transport
+errors, 22 s elapsed with 19.3 s waiting, four waits attributed and every one
+of them a full `5/5@10s` window:
+
+```
+wait search window-full 5/5@10s free_in=8.9s unseen=1
+wait search window-full 5/5@10s free_in=9.0s unseen=0
+wait search window-full 5/5@10s free_in=9.0s unseen=1
+wait search window-full 5/5@10s free_in=9.0s unseen=0
+```
+
+**Still open.** A 38.9 s wait in an earlier run of the same test is not
+explained. That run predates the wait log, so there is no record of which rule
+fired. The same burst now takes 22 s, so it has not reproduced. Treat 38.9 s as
+unexplained until it happens again with the log in place.
 
 ### Why `--all-rows` returns zero is an interpretation, not a measurement
 

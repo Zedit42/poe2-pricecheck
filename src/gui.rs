@@ -95,6 +95,9 @@ pub struct Ui {
     /// `gui --demo`, which exists for the performance measurement: without a
     /// real item in a real game there is no other way to see the panel.
     demo: Option<crate::query::Selection>,
+    /// The demo path opens the panel with `began = now`, so its latency is
+    /// meaningless. Flagged so the log cannot be read as a measurement.
+    demo_open: bool,
 }
 
 impl Ui {
@@ -191,6 +194,7 @@ impl Ui {
                 style_done: false,
                 frames: 0,
                 demo: None,
+                demo_open: false,
             },
             tx,
             action_rx,
@@ -363,7 +367,11 @@ impl eframe::App for Ui {
                 let at = crate::cursor::position();
                 let began = Instant::now();
                 self.overlay.open_with(sel, at, began);
-                diag::log("demo selection opened");
+                // `began` is this frame, so the latency this path records is
+                // always ~0. The demo exists to see the panel, not to measure
+                // it: the number comes from a real hotkey.
+                self.demo_open = true;
+                diag::log("demo selection opened (latency is not measured on this path)");
             }
         }
 
@@ -378,7 +386,22 @@ impl eframe::App for Ui {
 
         let scale = ctx.pixels_per_point();
         crate::overlay_ui::draw(ctx, &mut self.overlay, &self.prices, scale);
+        let before = self.overlay.open_ms;
         self.overlay.note_first_frame();
+        if before.is_none() {
+            // The panel shows this number too, but it is only visible if
+            // somebody is looking at the screen. The log is what gets compared
+            // against the 80 ms budget.
+            if let Some(ms) = self.overlay.open_ms {
+                if self.demo_open {
+                    diag::log(&format!("demo panel up after {ms} ms, not a measurement"));
+                } else {
+                    diag::log(&format!(
+                        "overlay visible after {ms} ms (hotkey to first frame)"
+                    ));
+                }
+            }
+        }
 
         // The price check removes itself from the screen when it closes: the
         // viewport is only created while `open` is true, so a closed panel
