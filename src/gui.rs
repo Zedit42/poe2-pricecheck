@@ -276,9 +276,7 @@ impl Ui {
                         // three or four times and then never again, with
                         // nothing in the log to say why.
                         Err(e) => {
-                            diag::log(&format!(
-                                "hotkey listener error ({e}); still listening"
-                            ));
+                            diag::log(&format!("hotkey listener error ({e}); still listening"));
                         }
                     }
                 }
@@ -533,11 +531,7 @@ impl Ui {
             self.last_press = Some(Instant::now());
             self.overlay
                 .close_because(crate::overlay::CloseReason::Hotkey);
-        } else if pressed
-            && first
-            && self.app.stage == Stage::Ready
-            && !self.app.capturing
-        {
+        } else if pressed && first && self.app.stage == Stage::Ready && !self.app.capturing {
             let began = Instant::now();
             self.capture_began = Some(began);
             let at = crate::cursor::position();
@@ -851,7 +845,11 @@ impl eframe::App for Ui {
                 diag::log(&format!(
                     "panel opacity: {}% (alpha {a}) {}",
                     self.overlay.opacity,
-                    if ok { "applied" } else { "could not be applied" }
+                    if ok {
+                        "applied"
+                    } else {
+                        "could not be applied"
+                    }
                 ));
             } else {
                 diag::log("panel brought to front: no handle for the panel window");
@@ -1088,7 +1086,11 @@ mod lifetime_tests {
             presses.load(Ordering::SeqCst),
             "the press after two errors never arrived: the listener died"
         );
-        assert_eq!(received.load(Ordering::SeqCst), 2, "both good presses count");
+        assert_eq!(
+            received.load(Ordering::SeqCst),
+            2,
+            "both good presses count"
+        );
         drop(tx);
         handle.join().unwrap();
     }
@@ -1104,7 +1106,10 @@ mod lifetime_tests {
         // clipboard budget plus a margin is not running any more.
         let started = std::time::Instant::now() - std::time::Duration::from_secs(5);
         assert!(
-            crate::gui::capture_is_stale(Some(started), started + std::time::Duration::from_secs(4)),
+            crate::gui::capture_is_stale(
+                Some(started),
+                started + std::time::Duration::from_secs(4)
+            ),
             "a capture older than its budget must be treated as dead"
         );
         a.capturing = false;
@@ -1128,7 +1133,11 @@ mod lifetime_tests {
             sel.base = format!("Base {i}");
             sel.rows.truncate(1 + (i % 3));
             let rows = sel.rows.len();
-            o.open_with(sel, Some((10.0 * i as f32, 20.0)), std::time::Instant::now());
+            o.open_with(
+                sel,
+                Some((10.0 * i as f32, 20.0)),
+                std::time::Instant::now(),
+            );
             assert!(o.open, "cycle {i}: the open was refused");
             assert_eq!(o.boxes.len(), rows, "cycle {i}: boxes from another item");
             assert_eq!(
@@ -1159,10 +1168,16 @@ mod lifetime_tests {
         assert!(!o.boxes.is_empty());
         o.open_failed("No item copied.".into(), Some((0.0, 0.0)));
         assert!(o.open, "the panel has to open to show the reason");
-        assert!(o.boxes.is_empty(), "the previous item's boxes are still there");
+        assert!(
+            o.boxes.is_empty(),
+            "the previous item's boxes are still there"
+        );
         assert!(o.selection.is_none(), "the previous item is still selected");
         assert_eq!(o.footer(), "No item copied.");
-        assert!(o.opened_at_set(), "a panel with no open time reports NaN ms");
+        assert!(
+            o.opened_at_set(),
+            "a panel with no open time reports NaN ms"
+        );
     }
 
     /// The "no frame" line has to say why the frame was skipped only when the

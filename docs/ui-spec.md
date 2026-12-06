@@ -364,6 +364,10 @@ heading, the two numbers a price check is for drawn larger than the rest.
 │ Starkonja's Head            Unique  Leatherbound Hood │  heading, rarity colour
 │ search  ☑ base type  ☐ name  ☑ rarity                 │  §1a
 │ 412 results      1.2 divine      0.8..9 of 10         │  headline numbers
+│ listing            price         listed               │  §10b, six rows max
+│ cheapest           1 divine      12 min ago           │  cheapest, not faded
+│                    2 divine      3 d ago              │  older, faded
+│                    5 divine      age unknown          │  not guessed at
 │ ☐  mod                    roll   min / max   60 80 90 │  column header once
 │ ☑ +144 to maximum Life     144   [100][/][187]   …    │  one line per mod
 │ ☐ 23% increased Cold Res    23   [ 16][/][ 30]   …    │
@@ -377,6 +381,38 @@ heading, the two numbers a price check is for drawn larger than the rest.
 │ [Reset]                        scope: base type + …   │
 └───────────────────────────────────────────────────────┘
 ```
+
+### 10b. The listing block
+
+The single summary line (`12 results - 2 divine`) answers "what is this worth".
+It does not answer "what is on the market right now", and those are different
+questions when the newest offer is ten minutes old and the median is three days
+old.
+
+So under the headline numbers the panel shows the newest few listings, one line
+each, capped at `prices::RECENT_ROWS` (six):
+
+| column | what | why |
+|---|---|---|
+| price | the amount, as trade chat writes it (`1`, `2.5`) | `1.0` and `1.5000000000000002` both look like bugs |
+| currency | the listing's own currency, never converted | there is no exchange rate in the process, and inventing one would be a number the user cannot check |
+| listed | `12 min ago`, `3 h ago`, `2 d ago` | minutes below the hour: the difference between ten and fifty minutes is the difference between a live offer and a sold one |
+
+Rules that follow from the user's own phrasing ("3 days old and 10 minutes old
+are not the same thing"):
+
+1. **Cheapest first**, marked once. The top line is the answer to "what will
+   this cost me".
+2. **Undated listings last** among equal prices, and their age says
+   `age unknown`. The API does not always send `listing.indexed`; a missing
+   field is reported as missing, never borrowed from a neighbour.
+3. **Older than seven days fades** to the muted colour. The offer is still
+   real and still shown; it is just not fresh.
+4. **The block is absent, not empty**, when there is nothing priced to show.
+
+Measured: `listing.indexed` is UTC ISO 8601; `age::parse_utc` is tested against
+real API strings, including fractional seconds and `+03:00` offsets, and
+`age::ago` is tested at the minute/hour/day boundaries.
 
 Rules that are fixed by measurement or by the reference tools:
 
@@ -449,6 +485,10 @@ Measured, with the command that produced it:
 | every band is ascending | `tests/query_corpus.rs::every_band_is_ascending` |
 | the midpoint is what the API compares | §5, ten listings fetched from a live search |
 | `+0.3 metres ...` needs a mid-sentence singular | `index::tests::a_plural_in_the_middle_of_a_rune_line_still_resolves`, live item 2026-12-12 |
+| the listing block is cheapest-first and dated | `trade::tests::the_listing_block_is_cheapest_first_and_dated`, `recent_is_capped_at_six`, `a_week_old_listing_is_marked_stale` |
+| timestamps parse from the API's own shapes | `age::tests::known_timestamps_land_where_they_should`, `fractional_seconds_and_offsets_are_accepted`, `nonsense_is_none_not_a_guess` |
+| a price has no invented decimals | `overlay_ui::tests::a_price_has_no_invented_decimals` |
+| the listing block draws without panicking | `overlay_ui::headless::a_frame_with_a_listing_block_draws_without_panicking` |
 | the panel opens fully on one monitor | `placement::tests`, eight cases including the two-monitor layout that produced the bug |
 | `reduced` is negated, the line is not | `rare-crossbows-pandemonium-core.txt` → `-35` from `35% reduced` |
 | reversed tier window does not affect the band | `reversed_window_is_detected_and_normalised` |
@@ -467,6 +507,9 @@ Measured, with the command that produced it:
   test), but no human has clicked one and judged whether the result looks
   right. Whether 60/80/90/100 is the right set of presets is a product
   judgement, not a measurement.
+* **The listing block has not been seen on screen.** It is drawn in a headless
+  frame and its ordering is unit-tested, but no screenshot of it over a game
+  exists, and the six-row cap has not been checked against a real panel height.
 * **Debounce timing is untested end to end.** `prices::coalesce` is tested for
   the coalescing rule (ten posts inside the quiet period become one search),
   but the window that produces those posts has not been driven by a hand on a

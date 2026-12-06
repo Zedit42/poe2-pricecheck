@@ -254,7 +254,13 @@ mod test_isolation {
         let before = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
         log("this line must never reach the user's log");
         let after = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-        assert_eq!(before, after, "a test wrote {} bytes into {}", after - before, path.display());
+        assert_eq!(
+            before,
+            after,
+            "a test wrote {} bytes into {}",
+            after - before,
+            path.display()
+        );
     }
 
     /// The writer itself still works, which is what the other tests rely on.

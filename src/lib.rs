@@ -3,6 +3,7 @@
 //! `main.rs` builds on this library, so the same code is exercised by both
 //! `cargo test` and the shipped executable.
 
+pub mod age;
 pub mod app;
 pub mod boxes;
 pub mod cache;

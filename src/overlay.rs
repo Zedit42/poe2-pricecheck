@@ -373,7 +373,9 @@ impl Overlay {
             s.push_str("  -  no identity field on, nothing can be sent");
             return s;
         }
-        s.push_str(&format!("  -  {sent} mod rows of {total} sent, {pseudo} pseudo"));
+        s.push_str(&format!(
+            "  -  {sent} mod rows of {total} sent, {pseudo} pseudo"
+        ));
         if inverted > 0 {
             s.push_str(&format!(
                 "  -  {inverted} row{} with min >= max",
@@ -625,10 +627,22 @@ mod tests {
         o.open_with(selection(), None, Instant::now());
         // The scope comes first now, so the count is found after it rather than
         // at the start of the line.
-        assert!(o.footer().contains("0 mod rows of 2 sent"), "{}", o.footer());
-        assert!(o.footer().contains("scope: base type + rarity"), "{}", o.footer());
+        assert!(
+            o.footer().contains("0 mod rows of 2 sent"),
+            "{}",
+            o.footer()
+        );
+        assert!(
+            o.footer().contains("scope: base type + rarity"),
+            "{}",
+            o.footer()
+        );
         o.toggle_row(0, true);
-        assert!(o.footer().contains("1 mod rows of 2 sent"), "{}", o.footer());
+        assert!(
+            o.footer().contains("1 mod rows of 2 sent"),
+            "{}",
+            o.footer()
+        );
     }
 
     #[test]

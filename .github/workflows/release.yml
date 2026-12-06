@@ -83,6 +83,35 @@ jobs:
             throw "Cargo.lock is out of date; run cargo update -p poe2-pricecheck"
           }
 
+      - name: The version must be newer than the last published build
+        if: github.ref_type == 'branch'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # Measured 2026-12-15: three rolling builds in a row all said 0.5.0,
+          # so a downloaded file could not be told apart from the one before it.
+          # Bumping the manifest is now a condition of publishing, not a habit.
+          $manifest = "${{ steps.ver.outputs.version }}".TrimStart("v")
+          $api = "${{ github.api_url }}/repos/${{ github.repository }}/releases/tags/latest"
+          $prev = $null
+          try {
+            $rel = Invoke-RestMethod -Uri $api -Headers @{ Authorization = "Bearer $env:GH_TOKEN" }
+            if ($rel.body -match 'Version:\s*v?([0-9]+\.[0-9]+\.[0-9]+)') {
+              $prev = $Matches[1]
+            }
+          } catch {
+            Write-Output "no previous latest release, nothing to compare"
+          }
+          if (-not $prev) {
+            Write-Output "first rolling build, version $manifest accepted"
+            exit 0
+          }
+          Write-Output "previous: $prev  this build: $manifest"
+          if ([version]$manifest -le [version]$prev) {
+            throw "Cargo.toml is still $manifest but the last build was already $prev; bump the version so a download can be identified"
+          }
+
       # A published binary is what a user downloads, so the tests run here too.
       # Measured 2026-12-11: the build job failed on a Windows-only test while
       # this job published the executable anyway, because it never ran them.

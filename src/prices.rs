@@ -20,12 +20,20 @@ use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+/// How many listings the panel's block shows. Six rows fit under the mod grid
+/// without pushing the footer off; the task calls for five or six and the sixth
+/// is the one that shows a second currency.
+pub const RECENT_ROWS: usize = 6;
+
 /// What one search produced, and how much it cost.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Outcome {
     pub total: u64,
     pub listings: usize,
     pub price: Option<PriceSummary>,
+    /// The newest few listings, cheapest first: what the panel's block shows.
+    /// Empty when nothing priced came back.
+    pub recent: Vec<crate::trade::Recent>,
     pub error: Option<String>,
     /// Time spent asleep waiting for rate limit windows, for this request.
     pub waited_ms: u128,
@@ -122,6 +130,7 @@ fn run_one(session: &mut Session, url: &str, sel: &Selection) -> Outcome {
                 total: 0,
                 listings: 0,
                 price: None,
+                recent: Vec::new(),
                 error: Some(e),
                 waited_ms: 0,
                 took_ms: 0,
@@ -135,6 +144,7 @@ fn run_one(session: &mut Session, url: &str, sel: &Selection) -> Outcome {
             total: found.total,
             listings: 0,
             price: None,
+            recent: Vec::new(),
             error: None,
             waited_ms: 0,
             took_ms: 0,
@@ -146,6 +156,7 @@ fn run_one(session: &mut Session, url: &str, sel: &Selection) -> Outcome {
             total: found.total,
             listings: 0,
             price: None,
+            recent: Vec::new(),
             error: Some("page too large for one fetch".into()),
             waited_ms: 0,
             took_ms: 0,
@@ -157,6 +168,7 @@ fn run_one(session: &mut Session, url: &str, sel: &Selection) -> Outcome {
             total: found.total,
             listings: listings.len(),
             price: trade::price_summary(&listings),
+            recent: trade::recent(&listings, crate::age::now_secs(), RECENT_ROWS),
             error: None,
             waited_ms: 0,
             took_ms: 0,
@@ -167,6 +179,7 @@ fn run_one(session: &mut Session, url: &str, sel: &Selection) -> Outcome {
             total: found.total,
             listings: 0,
             price: None,
+            recent: Vec::new(),
             error: Some(e),
             waited_ms: 0,
             took_ms: 0,
@@ -211,6 +224,7 @@ mod tests {
             total: 34,
             listings: 10,
             price: None,
+            recent: Vec::new(),
             error: None,
             waited_ms: 0,
             took_ms: 250,

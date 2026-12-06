@@ -70,7 +70,6 @@ impl Default for Spec {
     }
 }
 
-
 /// Which identity fields narrow a search.
 ///
 /// Measured 2026-12-13: with every mod row ticked and the pseudo rows on, six

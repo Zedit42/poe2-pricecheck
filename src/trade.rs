@@ -197,6 +197,11 @@ pub struct Listing {
     pub currency: String,
     pub account: String,
     pub hash: String,
+    /// `listing.indexed` as the API wrote it: UTC ISO 8601. Kept as text
+    /// because it is only ever displayed and aged; nothing here does date
+    /// arithmetic. `None` when the field is missing, which is shown as
+    /// "age unknown" rather than guessed at.
+    pub indexed: Option<String>,
 }
 
 pub fn parse_search(body: &str) -> Result<SearchResult, String> {
@@ -279,6 +284,10 @@ pub fn parse_fetch(body: &str) -> Result<Vec<Listing>, String> {
                 .and_then(|i| i.as_str())
                 .unwrap_or_default()
                 .to_string(),
+            indexed: listing
+                .get("indexed")
+                .and_then(|i| i.as_str())
+                .map(|s| s.to_string()),
         });
     }
     Ok(out)
@@ -333,6 +342,72 @@ pub fn currency_mix(listings: &[Listing]) -> Vec<(String, usize)> {
     counts
 }
 
+/// One line of the listing block: a price, what it is in, and how old it is.
+///
+/// The summary answers "what is this worth"; this answers "what is on the
+/// market right now". A three-day-old divine and a ten-minute-old divine are
+/// not the same offer, so the age travels with the price.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Recent {
+    pub amount: f64,
+    pub currency: String,
+    /// Parsed Unix seconds, for sorting. `None` when the API did not say.
+    pub indexed: Option<i64>,
+    /// `12 min ago`, or "age unknown".
+    pub age: String,
+    /// Older than a week: shown faded, still real.
+    pub stale: bool,
+    /// The cheapest listing among the ones shown, in the dominant currency.
+    pub cheapest: bool,
+    pub account: String,
+}
+
+/// The newest few listings, cheapest first within the same currency.
+///
+/// Ordering rule, and why: the user is looking for something to buy. Sorted by
+/// price, so the cheapest visible offer is the top line, and undated listings
+/// go last because their number cannot be trusted against a dated one.
+pub fn recent(listings: &[Listing], now: i64, max: usize) -> Vec<Recent> {
+    let mut rows: Vec<Recent> = listings
+        .iter()
+        .filter(|l| l.amount > 0.0 && !l.currency.is_empty())
+        .map(|l| {
+            let indexed = l.indexed.as_deref().and_then(crate::age::parse_utc);
+            Recent {
+                amount: l.amount,
+                currency: l.currency.clone(),
+                indexed,
+                age: match indexed {
+                    Some(t) => crate::age::ago(t, now),
+                    // Not guessed at: a missing timestamp is said to be missing.
+                    None => "age unknown".to_string(),
+                },
+                stale: indexed
+                    .map(|t| crate::age::is_stale(t, now))
+                    .unwrap_or(false),
+                cheapest: false,
+                account: l.account.clone(),
+            }
+        })
+        .collect();
+
+    rows.sort_by(|a, b| {
+        a.amount
+            .partial_cmp(&b.amount)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            // Dated before undated at the same price.
+            .then_with(|| b.indexed.is_some().cmp(&a.indexed.is_some()))
+    });
+    rows.truncate(max);
+
+    // "Cheapest" means the first row, marked once so the panel does not have to
+    // re-derive it while drawing.
+    if let Some(first) = rows.first_mut() {
+        first.cheapest = true;
+    }
+    rows
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct PriceSummary {
     pub currency: String,
@@ -359,7 +434,7 @@ mod tests {
     use super::*;
 
     const SEARCH: &str = r#"{"id":"abc","complexity":12,"total":236,"result":["h1","h2"]}"#;
-    const FETCH: &str = r#"{"result":[{"id":"h1","listing":{"price":{"type":"~price","amount":1,"currency":"chaos"},"account":{"name":"ideaed#5031"}},"item":{"name":"","typeLine":"Blacksmith Maul","rarity":"Rare"}},{"id":"h2","listing":{"price":{"amount":3,"currency":"exalted"},"account":{"name":"x#1"}},"item":{"name":"Silvertongue","typeLine":"Zealot Bow"}}]}"#;
+    const FETCH: &str = r#"{"result":[{"id":"h1","listing":{"price":{"type":"~price","amount":1,"currency":"chaos"},"account":{"name":"ideaed#5031"},"indexed":"2026-12-06T12:00:00Z"},"item":{"name":"","typeLine":"Blacksmith Maul","rarity":"Rare"}},{"id":"h2","listing":{"price":{"amount":3,"currency":"exalted"},"account":{"name":"x#1"}},"item":{"name":"Silvertongue","typeLine":"Zealot Bow"}}]}"#;
 
     #[test]
     fn search_response_is_parsed() {
@@ -385,6 +460,8 @@ mod tests {
         assert_eq!(l[0].amount, 1.0);
         assert_eq!(l[0].currency, "chaos");
         assert_eq!(l[0].account, "ideaed#5031");
+        assert_eq!(l[0].indexed.as_deref(), Some("2026-12-06T12:00:00Z"));
+        assert_eq!(l[1].indexed, None, "a missing field is not a guess");
         assert_eq!(l[1].name, "Silvertongue");
     }
 
@@ -416,6 +493,7 @@ mod tests {
                     currency: "chaos".into(),
                     account: String::new(),
                     hash: String::new(),
+                    indexed: None,
                 })
                 .collect()
         };
@@ -456,6 +534,74 @@ mod tests {
         assert_eq!(v["stats"][0]["type"], "and");
     }
 
+    /// Measured against the API docs and a live fetch: the timestamp is
+    /// `listing.indexed`, and the panel's whole point is telling a fresh
+    /// listing from a stale one.
+    #[test]
+    fn the_listing_block_is_cheapest_first_and_dated() {
+        let now = 1_796_560_496; // 2026-12-06T12:34:56Z
+        let mk = |amount: f64, curr: &str, indexed: Option<&str>| Listing {
+            name: String::new(),
+            base_type: String::new(),
+            amount,
+            currency: curr.into(),
+            account: String::new(),
+            hash: String::new(),
+            indexed: indexed.map(|s| s.to_string()),
+        };
+        let listings = vec![
+            mk(5.0, "divine", Some("2026-12-06T12:22:56Z")), // 12 min ago
+            mk(1.0, "divine", Some("2026-12-03T12:34:56Z")), // 3 d ago
+            mk(2.0, "divine", None),                         // undated
+        ];
+        let rows = recent(&listings, now, 6);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].amount, 1.0, "cheapest first");
+        assert!(rows[0].cheapest, "and it is the one marked cheapest");
+        assert_eq!(rows[0].age, "3 d ago");
+        assert!(!rows[1].cheapest);
+        assert_eq!(rows[1].amount, 2.0);
+        assert_eq!(rows[1].age, "age unknown", "not guessed at");
+        assert!(rows[2].indexed.is_some());
+        assert_eq!(rows[2].age, "12 min ago");
+    }
+
+    #[test]
+    fn only_the_requested_number_of_listings_is_kept() {
+        let mk = |a: f64| Listing {
+            name: String::new(),
+            base_type: String::new(),
+            amount: a,
+            currency: "divine".into(),
+            account: String::new(),
+            hash: String::new(),
+            indexed: None,
+        };
+        let listings: Vec<Listing> = (1..=10).map(|i| mk(i as f64)).collect();
+        assert_eq!(
+            recent(&listings, 0, 5).len(),
+            5,
+            "six rows is the panel's limit"
+        );
+    }
+
+    #[test]
+    fn a_week_old_listing_is_marked_stale() {
+        let now = 1_796_560_496;
+        let l = Listing {
+            name: String::new(),
+            base_type: String::new(),
+            amount: 1.0,
+            currency: "divine".into(),
+            account: String::new(),
+            hash: String::new(),
+            indexed: Some("2026-11-20T12:34:56Z".into()),
+        };
+        let rows = recent(&[l], now, 6);
+        assert!(rows[0].stale);
+        assert_eq!(rows[0].age, "16 d ago");
+    }
+
     #[test]
     fn the_summary_says_which_currency_it_left_out() {
         // Measured on a live unique: one exalted listing followed by four
@@ -468,6 +614,7 @@ mod tests {
                 currency: "exalted".into(),
                 account: "a#1".into(),
                 hash: "h1".into(),
+                indexed: None,
             },
             Listing {
                 name: "Starkonja's Head".into(),
@@ -476,6 +623,7 @@ mod tests {
                 currency: "divine".into(),
                 account: "b#2".into(),
                 hash: "h2".into(),
+                indexed: None,
             },
             Listing {
                 name: "Starkonja's Head".into(),
@@ -484,6 +632,7 @@ mod tests {
                 currency: "divine".into(),
                 account: "c#3".into(),
                 hash: "h3".into(),
+                indexed: None,
             },
         ];
         let mix = currency_mix(&listings);

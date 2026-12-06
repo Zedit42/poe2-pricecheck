@@ -17,7 +17,6 @@ use std::time::Instant;
 /// the tip and the failure panel use it; the price check always has one.
 pub const PLACEHOLDER_AT: egui::Pos2 = egui::pos2(80.0, 80.0);
 
-
 /// Colours and metrics in one place so the panel looks like one panel.
 ///
 /// The reference is Awakened PoE Trade / Exiled Exchange 2: a dark translucent
@@ -25,8 +24,8 @@ pub const PLACEHOLDER_AT: egui::Pos2 = egui::pos2(80.0, 80.0);
 /// its rarity colour, and rows on a tight grid so ten of them fit without
 /// scrolling.
 pub mod theme {
-    use eframe::egui;
     use crate::parser::Rarity;
+    use eframe::egui;
 
     /// The card behind the text. Alpha is applied by the window, not here: the
     /// window alpha multiplies whatever is painted, so an already-dark fill
@@ -177,7 +176,11 @@ pub fn draw(ctx: &egui::Context, o: &mut Overlay, client: &Client, ui_scale: f32
 /// generated affix string — so its base type is the heading and there is no
 /// subtitle. Measured 2026-12-13: every rare showed `(no name)` in the heading,
 /// which is a placeholder in the place a user looks first.
-pub fn heading(rarity: Option<crate::parser::Rarity>, name: Option<&str>, base: &str) -> (String, String) {
+pub fn heading(
+    rarity: Option<crate::parser::Rarity>,
+    name: Option<&str>,
+    base: &str,
+) -> (String, String) {
     match (rarity, name) {
         (Some(crate::parser::Rarity::Unique), Some(n)) => (n.to_string(), base.to_string()),
         _ => (base.to_string(), String::new()),
@@ -237,11 +240,7 @@ fn body(
     if o.selection.is_none() {
         // A failed capture: the reason is the whole panel.
         ui.add_space(2.0);
-        ui.label(
-            egui::RichText::new(o.footer())
-                .color(theme::WARN)
-                .strong(),
-        );
+        ui.label(egui::RichText::new(o.footer()).color(theme::WARN).strong());
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             if ui.button("Close").clicked() {
@@ -314,55 +313,58 @@ fn body(
     }
 
     // ---- 4. the two headline numbers --------------------------------------
-    ui.horizontal(|ui| {
-        match &o.result {
-            None => {
+    ui.horizontal(|ui| match &o.result {
+        None => {
+            ui.label(
+                egui::RichText::new("searching...")
+                    .color(theme::MUTED)
+                    .size(12.0),
+            );
+        }
+        Some(r) if r.error.is_some() => {
+            ui.label(
+                egui::RichText::new(format!("! {}", r.error.as_deref().unwrap_or("")))
+                    .color(theme::BAD)
+                    .size(12.0),
+            );
+        }
+        Some(r) => {
+            ui.label(
+                egui::RichText::new(format!("{} results", r.total))
+                    .color(theme::HEADLINE)
+                    .strong()
+                    .size(14.0),
+            );
+            if let Some(p) = &r.price {
                 ui.label(
-                    egui::RichText::new("searching...")
-                        .color(theme::MUTED)
-                        .size(12.0),
-                );
-            }
-            Some(r) if r.error.is_some() => {
-                ui.label(
-                    egui::RichText::new(format!("! {}", r.error.as_deref().unwrap_or("")))
-                        .color(theme::BAD)
-                        .size(12.0),
-                );
-            }
-            Some(r) => {
-                ui.label(
-                    egui::RichText::new(format!("{} results", r.total))
+                    egui::RichText::new(format!("{} {}", price_text(p.median), p.currency))
                         .color(theme::HEADLINE)
                         .strong()
                         .size(14.0),
                 );
-                if let Some(p) = &r.price {
-                    ui.label(
-                        egui::RichText::new(format!("{} {}", p.median, p.currency))
-                            .color(theme::HEADLINE)
-                            .strong()
-                            .size(14.0),
-                    );
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "{}..{} of {}",
-                            p.min, p.max, p.count
-                        ))
-                        .color(theme::MUTED)
+                ui.label(
+                    egui::RichText::new(format!(
+                        "{}..{} of {}",
+                        price_text(p.min),
+                        price_text(p.max),
+                        p.count
+                    ))
+                    .color(theme::MUTED)
+                    .size(10.0),
+                );
+            }
+            if r.waited_ms > 0 {
+                ui.label(
+                    egui::RichText::new(format!("wait {}", r.waited_ms))
+                        .color(theme::WARN)
                         .size(10.0),
-                    );
-                }
-                if r.waited_ms > 0 {
-                    ui.label(
-                        egui::RichText::new(format!("wait {}", r.waited_ms))
-                            .color(theme::WARN)
-                            .size(10.0),
-                    );
-                }
+                );
             }
         }
     });
+
+    // ---- 4b. the listing block --------------------------------------------
+    listing_block(ui, o);
 
     // ---- 5. mod rows ------------------------------------------------------
     let ratio_presets = o.spec.ratio_presets.clone();
@@ -379,7 +381,11 @@ fn body(
             ui.label("");
             ui.label(egui::RichText::new("mod").color(theme::MUTED).size(9.0));
             ui.label(egui::RichText::new("roll").color(theme::MUTED).size(9.0));
-            ui.label(egui::RichText::new("min / max").color(theme::MUTED).size(9.0));
+            ui.label(
+                egui::RichText::new("min / max")
+                    .color(theme::MUTED)
+                    .size(9.0),
+            );
             ui.end_row();
         });
 
@@ -489,7 +495,8 @@ fn body(
     // Recorded for the layout test: what the content asked for and whether the
     // scroll area had to give ground for it.
     o.last_content_height = scroll.content_size.y;
-    o.last_needed_scroll = scroll.state.offset.y > 0.0 || scroll.content_size.y > scroll.inner_rect.height();
+    o.last_needed_scroll =
+        scroll.state.offset.y > 0.0 || scroll.content_size.y > scroll.inner_rect.height();
 
     if let Some((i, v)) = toggle {
         o.toggle_row(i, v);
@@ -524,6 +531,63 @@ fn body(
         });
     });
     close
+}
+
+/// The newest listings, as the block the task asked for: a price, its currency
+/// and its age per line, cheapest marked.
+///
+/// One line per listing, capped at `prices::RECENT_ROWS`. Stale listings fade
+/// instead of disappearing: the offer is still there, the user is told it is
+/// not fresh. An undated listing says so rather than borrowing the age of the
+/// ones around it.
+fn listing_block(ui: &mut egui::Ui, o: &Overlay) {
+    let Some(r) = &o.result else {
+        return;
+    };
+    if r.recent.is_empty() {
+        return;
+    }
+    ui.add_space(2.0);
+    egui::Grid::new("listingblock")
+        .num_columns(3)
+        .spacing([8.0, 1.0])
+        .show(ui, |ui| {
+            ui.label(egui::RichText::new("listing").color(theme::MUTED).size(9.0));
+            ui.label(egui::RichText::new("price").color(theme::MUTED).size(9.0));
+            ui.label(egui::RichText::new("listed").color(theme::MUTED).size(9.0));
+            ui.end_row();
+
+            for l in &r.recent {
+                // The cheapest line is the answer to "what will this cost me",
+                // so it is the only one that is not muted.
+                let base_colour = if l.stale { theme::MUTED } else { theme::TEXT };
+                let amount_colour = if l.cheapest {
+                    theme::HEADLINE
+                } else {
+                    base_colour
+                };
+                let tag = if l.cheapest { "cheapest" } else { "" };
+                ui.label(egui::RichText::new(tag).color(theme::HEADLINE).size(9.0));
+                let price = egui::RichText::new(price_text(l.amount))
+                    .monospace()
+                    .color(amount_colour)
+                    .strong()
+                    .size(11.0);
+                ui.horizontal(|ui| {
+                    ui.label(price);
+                    ui.label(
+                        egui::RichText::new(&l.currency)
+                            .color(base_colour)
+                            .size(10.0),
+                    );
+                });
+                // Minutes matter below the hour, so the age string is already
+                // at that resolution; the fade is the second signal.
+                ui.label(egui::RichText::new(&l.age).color(base_colour).size(10.0));
+                ui.end_row();
+            }
+        });
+    ui.add_space(2.0);
 }
 
 /// One mod row: checkbox, label, the roll, the two boxes, the ratio buttons.
@@ -562,8 +626,7 @@ fn row_line(
         for pct in presets {
             if ui
                 .add(
-                    egui::Button::new(egui::RichText::new(format!("{pct}")).size(9.0))
-                        .frame(false),
+                    egui::Button::new(egui::RichText::new(format!("{pct}")).size(9.0)).frame(false),
                 )
                 .on_hover_text(format!("set min to {pct}% of the roll"))
                 .clicked()
@@ -580,6 +643,24 @@ fn row_line(
         );
     }
     toggle
+}
+
+/// A listing price as it is written in trade chat: `1`, `2.5`, never `1.0`.
+///
+/// Two decimals only when they carry information, and no third decimal at all:
+/// the API does not quote finer than that, and `1.5000000000000002` on screen
+/// would look like a bug.
+pub fn price_text(amount: f64) -> String {
+    if !amount.is_finite() {
+        return "-".to_string();
+    }
+    if (amount - amount.round()).abs() < 0.005 {
+        format!("{}", amount.round() as i64)
+    } else if (amount * 10.0 - (amount * 10.0).round()).abs() < 0.05 {
+        format!("{amount:.1}")
+    } else {
+        format!("{amount:.2}")
+    }
 }
 
 /// The two value boxes: narrow, monospace, and on the row they belong to.
@@ -612,6 +693,17 @@ pub fn debounce_last(last: Option<Instant>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_price_has_no_invented_decimals() {
+        assert_eq!(price_text(1.0), "1");
+        assert_eq!(price_text(2.5), "2.5");
+        assert_eq!(price_text(0.5), "0.5");
+        assert_eq!(price_text(1.25), "1.25");
+        // A float that did one too many round trips is still `1`.
+        assert_eq!(price_text(0.9999999999), "1");
+        assert_eq!(price_text(f64::NAN), "-");
+    }
 
     #[test]
     fn a_held_hotkey_is_ignored_inside_the_guard() {
@@ -678,6 +770,56 @@ mod headless {
         };
         let _ = &mut sel;
         sel
+    }
+
+    /// The listing block has to draw with rows present: it is the one part of
+    /// the panel that was a single line before, and an empty block is the
+    /// failure it was added to fix.
+    #[test]
+    fn a_frame_with_a_listing_block_draws_without_panicking() {
+        let ctx = egui::Context::default();
+        let cfg = Config::default();
+        let client = Client::spawn(&cfg, ctx.clone());
+        let mut o = Overlay::new(&cfg);
+        o.open_with(selection(), Some((100.0, 100.0)), Instant::now());
+        o.result = Some(crate::prices::Outcome {
+            total: 12,
+            listings: 3,
+            price: Some(crate::trade::PriceSummary {
+                currency: "divine".into(),
+                count: 3,
+                min: 1.0,
+                median: 2.0,
+                max: 5.0,
+            }),
+            recent: vec![
+                crate::trade::Recent {
+                    amount: 1.0,
+                    currency: "divine".into(),
+                    indexed: Some(1_796_560_000),
+                    age: "12 min ago".into(),
+                    stale: false,
+                    cheapest: true,
+                    account: "a#1".into(),
+                },
+                crate::trade::Recent {
+                    amount: 5.0,
+                    currency: "divine".into(),
+                    indexed: None,
+                    age: "age unknown".into(),
+                    stale: false,
+                    cheapest: false,
+                    account: "b#2".into(),
+                },
+            ],
+            error: None,
+            waited_ms: 0,
+            took_ms: 240,
+        });
+
+        let input = egui::RawInput::default();
+        let _ = ctx.run(input, |ctx| draw(ctx, &mut o, &client, 1.0));
+        assert!(o.open);
     }
 
     /// The drawing code must survive a frame with a real selection: a panic
@@ -832,7 +974,10 @@ mod headless {
         };
         assert_eq!(
             crate::overlay_ui::heading(sel.rarity, sel.name.as_deref(), &sel.base),
-            ("Starkonja's Head".to_string(), "Leatherbound Hood".to_string())
+            (
+                "Starkonja's Head".to_string(),
+                "Leatherbound Hood".to_string()
+            )
         );
     }
 
