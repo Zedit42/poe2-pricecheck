@@ -11,6 +11,8 @@
 use crate::app::{App, Stage};
 use crate::config::Config;
 use crate::diag::{self, Problem};
+use crate::overlay::Overlay;
+use crate::prices::Client as PriceClient;
 use crate::tray::{Shared as TraySignals, Tray};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::Instant;
@@ -20,6 +22,18 @@ pub enum Msg {
     Stage(Stage),
     Captured(String),
     Failed(Problem, String),
+    /// A captured item, ready for the panel. `began` is when the hotkey fired,
+    /// so the panel's own latency number covers the whole path.
+    Item(Box<Captured>),
+}
+
+pub struct Captured {
+    pub selection: Option<crate::query::Selection>,
+    pub at: Option<(f32, f32)>,
+    pub began: Instant,
+    pub error: Option<String>,
+    /// The one-line summary kept in the window's "Recent" list.
+    pub summary: String,
 }
 
 /// What the window asks the worker to do.
@@ -41,11 +55,22 @@ pub struct Ui {
     /// window is created on this thread, so the hotkey only fires while this
     /// thread runs its message loop: the window's own loop, which is why the
     /// registration happens here and not on the worker.
-    hotkey: Option<crate::hotkey::Binding>,
+    ///
+    /// Never read after construction on purpose: the field exists for its
+    /// `Drop`, which unregisters the hotkey when the window closes.
+    _hotkey: Option<crate::hotkey::Binding>,
     hotkey_error: Option<String>,
     cfg: Config,
     index: crate::worker::SharedIndex,
     tx: Sender<Msg>,
+    overlay: Overlay,
+    prices: PriceClient,
+    /// Last hotkey press, so a held key does not open and close in a loop.
+    last_press: Option<Instant>,
+    /// Set by the hotkey listener thread, cleared by the frame that consumes
+    /// it. A flag rather than a poll: waiting 250 ms for the next frame would
+    /// spend a quarter of the 80 ms open budget before any work started.
+    pressed: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Ui {
@@ -56,6 +81,7 @@ impl Ui {
         tip_visible: bool,
         tray_visible: bool,
         index: crate::worker::SharedIndex,
+        ctx: &egui::Context,
     ) -> (Ui, Sender<Msg>, Receiver<Action>) {
         let (tx, rx) = channel();
         let (action_tx, action_rx) = channel();
@@ -84,6 +110,34 @@ impl Ui {
 
         let quit = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
 
+        // The only place a trade request is ever sent from. It is created here,
+        // with the window's context, so an answer repaints the panel instead of
+        // waiting for the next unrelated frame.
+        let prices = PriceClient::spawn(cfg, ctx.clone());
+
+        // One thread blocks on the hotkey channel and asks for a frame. This
+        // is what makes the open budget reachable: the window is asleep
+        // between presses instead of waking every 250 ms to look.
+        let pressed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        if hotkey.is_some() {
+            let flag = pressed.clone();
+            let ctx = ctx.clone();
+            std::thread::spawn(move || {
+                let rx = global_hotkey::GlobalHotKeyEvent::receiver();
+                loop {
+                    match rx.recv() {
+                        Ok(e) => {
+                            if e.state() == global_hotkey::HotKeyState::Pressed {
+                                flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                                ctx.request_repaint();
+                            }
+                        }
+                        Err(_) => return,
+                    }
+                }
+            });
+        }
+
         (
             Ui {
                 app: App::new(cfg, tip_visible),
@@ -92,30 +146,26 @@ impl Ui {
                 tray,
                 signals,
                 quit_requested: quit,
-                hotkey,
+                _hotkey: hotkey,
                 hotkey_error,
                 cfg: cfg.clone(),
                 index,
                 tx: tx.clone(),
+                overlay: Overlay::new(cfg),
+                prices,
+                last_press: None,
+                pressed: pressed.clone(),
             },
             tx,
             action_rx,
         )
     }
 
-    /// Drains pending hotkey events. Returns true when the key was pressed.
+    /// Takes the flag the listener thread set. Taking it clears it, so one
+    /// press opens one panel.
     fn hotkey_pressed(&self) -> bool {
-        if self.hotkey.is_none() {
-            return false;
-        }
-        let rx = global_hotkey::GlobalHotKeyEvent::receiver();
-        let mut pressed = false;
-        while let Ok(e) = rx.try_recv() {
-            if e.state() == global_hotkey::HotKeyState::Pressed {
-                pressed = true;
-            }
-        }
-        pressed
+        self.pressed
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Applies every message that arrived since the last frame.
@@ -126,6 +176,29 @@ impl Ui {
                 Msg::Captured(line) => {
                     self.app.capturing = false;
                     self.app.push_capture(line);
+                }
+                Msg::Item(cap) => {
+                    self.app.capturing = false;
+                    let Captured {
+                        selection,
+                        at,
+                        began,
+                        error,
+                        summary,
+                    } = *cap;
+                    self.app.push_capture(summary);
+                    self.overlay.capture_error = error;
+                    match selection {
+                        Some(sel) => self.overlay.open_with(sel, at, began),
+                        None => {
+                            // Nothing was captured: the panel opens anyway and
+                            // says why, which is better than a hotkey that
+                            // silently does nothing.
+                            self.overlay.selection = None;
+                            self.overlay.open = true;
+                            self.overlay.at = at;
+                        }
+                    }
                 }
                 Msg::Failed(p, detail) => {
                     diag::log_origin(p, &detail);
@@ -151,18 +224,63 @@ impl Ui {
             diag::log(&format!("hotkey unavailable: {e}"));
         }
 
-        if self.hotkey_pressed() && self.app.stage == Stage::Ready && !self.app.capturing {
+        // A second press closes the panel instead of capturing again: the
+        // same key toggles, which is what every tool of this kind does.
+        let pressed = self.hotkey_pressed();
+        let first = crate::overlay_ui::debounce_last(self.last_press);
+        if pressed && first && self.app.stage == Stage::Ready && self.overlay.open {
+            self.last_press = Some(Instant::now());
+            self.overlay.close();
+        } else if pressed && first && self.app.stage == Stage::Ready && !self.app.capturing {
+            self.last_press = Some(Instant::now());
             self.app.capturing = true;
+            let began = Instant::now();
+            let at = crate::cursor::position();
             let cfg = self.cfg.clone();
             let index = self.index.clone();
             let tx = self.tx.clone();
-            std::thread::spawn(move || {
-                let line = match crate::worker::capture_once(&cfg, &index) {
-                    Ok(summary) => summary,
-                    Err(e) => format!("capture failed: {e}"),
-                };
-                let _ = tx.send(Msg::Captured(line));
+            std::thread::spawn(move || match crate::worker::capture_item(&cfg, &index) {
+                Ok(sel) => {
+                    let (matched, total) = sel.matched_and_total();
+                    let summary = format!(
+                        "{} | {} | {} rows | {}/{} matched | {} ms",
+                        sel.rarity.map_or("Unknown", |r| r.as_str()),
+                        sel.name.as_deref().unwrap_or("(no name)"),
+                        sel.rows.len(),
+                        matched,
+                        total,
+                        began.elapsed().as_millis()
+                    );
+                    diag::log(&format!(
+                        "overlay opened in {} ms (hotkey to selection)",
+                        began.elapsed().as_millis()
+                    ));
+                    let _ = tx.send(Msg::Item(Box::new(Captured {
+                        selection: Some(sel),
+                        at,
+                        began,
+                        error: None,
+                        summary,
+                    })));
+                }
+                Err(e) => {
+                    diag::log(&format!("capture failed: {e}"));
+                    let _ = tx.send(Msg::Item(Box::new(Captured {
+                        selection: None,
+                        at,
+                        began,
+                        error: Some(e.clone()),
+                        summary: format!("capture failed: {e}"),
+                    })));
+                }
             });
+        }
+
+        // Edits need a new count; the price thread does the coalescing.
+        self.overlay.apply_boxes();
+        self.overlay.poll(&self.prices);
+        if self.overlay.take_dirty() {
+            self.overlay.ask(&self.prices);
         }
 
         // Keep the icon in step with the state.
@@ -179,9 +297,20 @@ impl eframe::App for Ui {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.pump(ctx);
 
-        // Idle cost target (<0.1% CPU) is met by waking up four times a second
-        // instead of continuously. egui only repaints on input otherwise.
+        // Idle cost: the main window sleeps until something happens. The
+        // hotkey listener thread calls `request_repaint` on a press, a price
+        // answer repaints too, and the 250 ms tick is kept only as a safety net
+        // for the tray icon's state. Without the tick the window would be a
+        // true zero-CPU idle, but a missed tray transition is worse than a
+        // wake-up four times a second.
         ctx.request_repaint_after(std::time::Duration::from_millis(250));
+
+        // The panel draws itself in its own viewport and does not depend on
+        // this window's frame, so it is drawn first: the 80 ms budget is
+        // measured from the press to the panel's first frame.
+        let scale = ctx.pixels_per_point();
+        crate::overlay_ui::draw(ctx, &mut self.overlay, &self.prices, scale);
+        self.overlay.note_first_frame();
 
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.add_space(6.0);
@@ -310,7 +439,8 @@ pub fn run(cfg: Config, tip_visible: bool) -> eframe::Result<()> {
             // Created here, on the message-loop thread, so the hotkey and the
             // tray icon can actually receive their events.
             let index: crate::worker::SharedIndex = Default::default();
-            let (ui, tx, actions) = Ui::new(&window_cfg, tip_visible, true, index.clone());
+            let (ui, tx, actions) =
+                Ui::new(&window_cfg, tip_visible, true, index.clone(), &cc.egui_ctx);
 
             // The worker owns the launch sequence. The window is already on
             // screen while the data downloads: that is where the "feels fast"

@@ -4,10 +4,12 @@
 //! `cargo test` and the shipped executable.
 
 pub mod app;
+pub mod boxes;
 pub mod cache;
 pub mod capture;
 pub mod config;
 pub mod console;
+pub mod cursor;
 pub mod diag;
 pub mod error;
 pub mod fetch;
@@ -20,7 +22,10 @@ pub mod instance;
 pub mod item_class;
 pub mod keyboard;
 pub mod normalize;
+pub mod overlay;
+pub mod overlay_ui;
 pub mod parser;
+pub mod prices;
 pub mod query;
 pub mod ratelimit;
 pub mod session;

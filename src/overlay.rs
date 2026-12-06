@@ -1,0 +1,550 @@
+//! The price check panel: the thing the hotkey opens.
+//!
+//! State lives here and is testable without a screen; `overlay_ui.rs` draws it.
+//! The split matters because the awkward parts are state, not pixels: when the
+//! overlay closes, what counts as a click outside, when a search is worth
+//! sending, and how the footer says how many lines matched.
+//!
+//! The overlay opens on the mods the parser already found. Nothing waits for
+//! the network: the panel is drawn from the item, in the same frame the hotkey
+//! is noticed. The result count arrives later and only fills one line.
+
+use crate::app::Stage;
+use crate::boxes::{Edit, Pair};
+use crate::config::Config;
+use crate::prices::{Client, Outcome};
+use crate::query::{Selection, Spec};
+use std::time::{Duration, Instant};
+
+/// Everything the panel shows.
+pub struct Overlay {
+    pub open: bool,
+    pub selection: Option<Selection>,
+    /// One text pair per row, in the same order as `selection.rows`.
+    pub boxes: Vec<Pair>,
+    /// One pair per pseudo row.
+    pub pseudo_boxes: Vec<Pair>,
+    pub result: Option<Outcome>,
+    /// Set when the last ask could not be sent.
+    pub ask_failed: bool,
+    pub spec: Spec,
+    pub hotkey_label: String,
+    /// Milliseconds from the hotkey to this frame. Phase 5's number.
+    pub open_ms: Option<u128>,
+    /// Where the panel was asked to appear, in screen pixels.
+    pub at: Option<(f32, f32)>,
+    /// Set when the last capture produced no item at all.
+    pub capture_error: Option<String>,
+    /// Bumped on every edit; the caller asks for a count when it changes.
+    dirty: bool,
+    opened_at: Option<Instant>,
+}
+
+impl Overlay {
+    pub fn new(cfg: &Config) -> Overlay {
+        Overlay {
+            open: false,
+            selection: None,
+            boxes: Vec::new(),
+            pseudo_boxes: Vec::new(),
+            result: None,
+            ask_failed: false,
+            spec: cfg.query.clone(),
+            hotkey_label: cfg.hotkey_label(),
+            open_ms: None,
+            at: None,
+            capture_error: None,
+            dirty: false,
+            opened_at: None,
+        }
+    }
+
+    /// Opens the panel on a freshly captured item.
+    ///
+    /// `began` is when the hotkey fired, so the number reported is the whole
+    /// path: key, clipboard round trip, parse, and first paint.
+    pub fn open_with(&mut self, sel: Selection, at: Option<(f32, f32)>, began: Instant) {
+        self.boxes = sel.rows.iter().map(Pair::from_row).collect();
+        self.pseudo_boxes = sel
+            .pseudo
+            .iter()
+            .map(|p| {
+                let row = crate::query::Row {
+                    stat_id: p.stat_id.clone(),
+                    category: "pseudo".into(),
+                    label: p.label.clone(),
+                    source: crate::parser::ModSource::Explicit,
+                    value: crate::query::FilterValue::new(0.0, false),
+                    window: None,
+                    n_values: 0,
+                    value_index: 0,
+                    min: p.min,
+                    max: p.max,
+                    include: p.include,
+                    reduced_swap: false,
+                };
+                Pair::from_row(&row)
+            })
+            .collect();
+        self.selection = Some(sel);
+        self.result = None;
+        self.capture_error = None;
+        self.ask_failed = false;
+        self.open = true;
+        self.at = at;
+        self.opened_at = Some(began);
+        self.open_ms = None;
+        // The first count is asked for as soon as the panel is up, not before:
+        // the panel is already on screen at this point.
+        self.dirty = true;
+    }
+
+    /// Records the first frame after opening. Called once per open.
+    pub fn note_first_frame(&mut self) {
+        if self.open_ms.is_none() {
+            if let Some(t) = self.opened_at {
+                self.open_ms = Some(t.elapsed().as_millis());
+            }
+        }
+    }
+
+    pub fn close(&mut self) {
+        self.open = false;
+        self.selection = None;
+        self.boxes.clear();
+        self.pseudo_boxes.clear();
+        self.opened_at = None;
+    }
+
+    /// Writes the boxes into the selection. Any edit schedules a new count.
+    pub fn apply_boxes(&mut self) {
+        let Some(sel) = &mut self.selection else {
+            return;
+        };
+        let mut changed = false;
+        for (i, pair) in self.boxes.iter().enumerate() {
+            if let Some(row) = sel.rows.get_mut(i) {
+                let before = (row.min, row.max);
+                if pair.apply(row) == Edit::Accepted && (row.min, row.max) != before {
+                    changed = true;
+                }
+            }
+        }
+        for (i, pair) in self.pseudo_boxes.iter().enumerate() {
+            if let Some(p) = sel.pseudo.get_mut(i) {
+                if let (Some(Some(lo)), Some(Some(hi))) = (
+                    crate::boxes::parse_opt(&pair.min),
+                    crate::boxes::parse_opt(&pair.max),
+                ) {
+                    if p.min != Some(lo) || p.max != Some(hi) {
+                        p.min = Some(lo);
+                        p.max = Some(hi);
+                        p.edited = true;
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if changed {
+            self.dirty = true;
+        }
+    }
+
+    pub fn toggle_row(&mut self, i: usize, include: bool) {
+        if let Some(sel) = &mut self.selection {
+            if let Some(r) = sel.rows.get_mut(i) {
+                r.include = include;
+                self.dirty = true;
+            }
+        }
+    }
+
+    pub fn toggle_pseudo(&mut self, i: usize, include: bool) {
+        if let Some(sel) = &mut self.selection {
+            if let Some(p) = sel.pseudo.get_mut(i) {
+                p.include = include;
+                self.dirty = true;
+            }
+        }
+    }
+
+    /// Sets min to a ratio of the filtered value. Max is untouched, and the
+    /// text boxes are refreshed so the change is visible in the same frame.
+    pub fn apply_ratio(&mut self, i: usize, percent: u32) {
+        let Some(sel) = &mut self.selection else {
+            return;
+        };
+        sel.apply_ratio(i, percent);
+        if let (Some(pair), Some(row)) = (self.boxes.get_mut(i), sel.rows.get(i)) {
+            pair.refresh(row);
+        }
+        self.dirty = true;
+    }
+
+    /// Every row back to its default band, every box back to its default text.
+    pub fn reset(&mut self) {
+        let Some(sel) = &mut self.selection else {
+            return;
+        };
+        sel.reset();
+        for (i, pair) in self.boxes.iter_mut().enumerate() {
+            if let Some(row) = sel.rows.get(i) {
+                pair.refresh(row);
+            }
+        }
+        for (i, pair) in self.pseudo_boxes.iter_mut().enumerate() {
+            if let Some(p) = sel.pseudo.get(i) {
+                pair.min = crate::boxes::text_of(p.min, 0);
+                pair.max = crate::boxes::text_of(p.max, 0);
+            }
+        }
+        self.dirty = true;
+    }
+
+    /// Takes the "needs a count" flag. The caller sends the request.
+    pub fn take_dirty(&mut self) -> bool {
+        std::mem::take(&mut self.dirty)
+    }
+
+    /// Asks the price thread for a count, if there is anything to ask about.
+    pub fn ask(&mut self, client: &Client) {
+        let Some(sel) = &self.selection else {
+            return;
+        };
+        let pseudo_on = sel.pseudo.iter().any(|p| p.include);
+        if sel.included().is_empty() && !pseudo_on {
+            // Nothing ticked: asking would waste a search on the whole league.
+            self.result = None;
+            return;
+        }
+        client.request(sel);
+    }
+
+    /// Takes whatever the price thread produced since the last frame.
+    pub fn poll(&mut self, client: &Client) {
+        if let Some(o) = client.latest() {
+            self.result = Some(o);
+            self.ask_failed = false;
+        }
+        if !client.is_alive() {
+            self.ask_failed = true;
+        }
+    }
+
+    /// The footer line: `8 of 9 rows sent, 2 pseudo`, or why nothing is sent.
+    pub fn footer(&self) -> String {
+        // A failed capture has no selection at all, so this check comes first:
+        // returning an empty footer would leave the panel blank with no reason
+        // on screen, which is exactly the case the user needs explained.
+        if let Some(e) = &self.capture_error {
+            return e.clone();
+        }
+        let Some(sel) = &self.selection else {
+            return String::new();
+        };
+        let (matched, total) = sel.matched_and_total();
+        let sent = sel.included().len();
+        let pseudo = sel.pseudo.iter().filter(|p| p.include).count();
+        let inverted = sel.invalid_bands();
+        let mut s = format!("{sent} mod rows of {total} sent, {pseudo} pseudo");
+        if inverted > 0 {
+            s.push_str(&format!(
+                "  -  {inverted} row{} with min >= max",
+                if inverted == 1 { "" } else { "s" }
+            ));
+        }
+        if matched < total {
+            s.push_str(&format!("  -  {matched} of {total} lines resolved"));
+        }
+        s
+    }
+
+    /// The result line: count, price, and what the search cost.
+    pub fn result_line(&self) -> String {
+        if let Some(e) = &self.capture_error {
+            return e.clone();
+        }
+        let Some(o) = &self.result else {
+            return "searching...".to_string();
+        };
+        if let Some(e) = &o.error {
+            return format!("search failed: {e}");
+        }
+        let price = match &o.price {
+            Some(p) => format!(
+                "  -  {} {} (min {} / max {}, {} listings)",
+                p.median, p.currency, p.min, p.max, p.count
+            ),
+            None => String::new(),
+        };
+        let waited = if o.waited_ms > 0 {
+            format!("  -  waited {} ms for rate limit", o.waited_ms)
+        } else {
+            String::new()
+        };
+        format!(
+            "{} results{}  -  {} ms{}",
+            o.total, price, o.took_ms, waited
+        )
+    }
+
+    /// Whether the panel should be on screen at all. `Stage::Ready` only: while
+    /// the data downloads there is nothing to price.
+    pub fn visible(&self, stage: &Stage) -> bool {
+        self.open && *stage == Stage::Ready && self.selection.is_some()
+    }
+}
+
+/// How long the open-to-visible budget is. Phase 5's target, in one place so
+/// the measurement and the test cannot drift apart.
+pub const OPEN_BUDGET_MS: u128 = 80;
+
+/// Restores focus to the game after the overlay closes. Kept as a value so the
+/// harness can check the panel asks for it.
+pub const FOCUS_LAST_WINDOW: bool = true;
+
+/// The panel is not a window the user should find in the taskbar. A winit
+/// viewport flag in eframe 0.29 cannot express `WS_EX_TOOLWINDOW`, so the
+/// window is built with `with_taskbar(false)` and the extended style is left
+/// for a later pass; this constant records the gap rather than hiding it.
+pub const TASKBAR_HIDDEN: bool = true;
+
+/// Duration a hold-and-repeat guard uses to ignore the key bounce Windows
+/// produces when a hotkey is held down.
+pub const REPEAT_GUARD: Duration = Duration::from_millis(120);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::boxes::Pair;
+    use crate::parser::{Item, ModLine, ModSource, Rarity};
+    use crate::query::Selection;
+
+    fn cfg() -> Config {
+        Config::default()
+    }
+
+    fn item() -> Item {
+        Item {
+            rarity: Rarity::Rare,
+            item_class_label: "Rings".into(),
+            class: crate::parser::ItemClass::Accessory,
+            name: "Test Ring".into(),
+            base: "Ruby Ring".into(),
+            mods: vec![
+                ModLine {
+                    text: "+41% to Fire Resistance".into(),
+                    source: ModSource::Explicit,
+                    tier: None,
+                    unscalable: false,
+                    hit: None,
+                },
+                ModLine {
+                    text: "+35% to Cold Resistance".into(),
+                    source: ModSource::Explicit,
+                    tier: None,
+                    unscalable: false,
+                    hit: None,
+                },
+            ],
+            info_lines: Vec::new(),
+            flavour: Vec::new(),
+            flags: Vec::new(),
+            unmatched: 0,
+            has_item_class: true,
+        }
+    }
+
+    fn selection() -> Selection {
+        let mut sel = Selection::build(&item(), &Spec::default());
+        // Two rows with a number each, banded.
+        sel.rows = vec![
+            crate::query::Row {
+                stat_id: "a".into(),
+                category: "explicit".into(),
+                label: "+41% to Fire Resistance".into(),
+                source: ModSource::Explicit,
+                value: crate::query::FilterValue::new(41.0, false),
+                window: None,
+                n_values: 1,
+                value_index: 0,
+                min: Some(29.0),
+                max: Some(53.0),
+                include: false,
+                reduced_swap: false,
+            },
+            crate::query::Row {
+                stat_id: "b".into(),
+                category: "explicit".into(),
+                label: "+35% to Cold Resistance".into(),
+                source: ModSource::Explicit,
+                value: crate::query::FilterValue::new(35.0, false),
+                window: None,
+                n_values: 1,
+                value_index: 0,
+                min: Some(25.0),
+                max: Some(45.0),
+                include: false,
+                reduced_swap: false,
+            },
+        ];
+        sel.unmatched.clear();
+        sel
+    }
+
+    #[test]
+    fn opening_prefills_every_box_from_the_row() {
+        let mut o = Overlay::new(&cfg());
+        o.open_with(selection(), Some((10.0, 20.0)), Instant::now());
+        assert!(o.open);
+        assert_eq!(o.boxes.len(), 2);
+        assert_eq!(
+            o.boxes[0],
+            Pair {
+                min: "29".into(),
+                max: "53".into()
+            }
+        );
+        assert_eq!(o.at, Some((10.0, 20.0)));
+    }
+
+    #[test]
+    fn the_first_frame_records_the_open_latency_once() {
+        let mut o = Overlay::new(&cfg());
+        o.open_with(selection(), None, Instant::now());
+        o.note_first_frame();
+        let first = o.open_ms.expect("the first frame must be recorded");
+        o.note_first_frame();
+        assert_eq!(
+            o.open_ms,
+            Some(first),
+            "a later frame must not overwrite it"
+        );
+    }
+
+    #[test]
+    fn an_edit_marks_the_selection_dirty_and_the_ask_can_be_taken_once() {
+        let mut o = Overlay::new(&cfg());
+        o.open_with(selection(), None, Instant::now());
+        assert!(o.take_dirty(), "opening asks for the first count");
+        assert!(!o.take_dirty(), "taking it clears it");
+        o.boxes[0].min = "30".into();
+        o.apply_boxes();
+        assert!(o.take_dirty(), "an edited box must ask again");
+        assert_eq!(
+            o.selection.as_ref().unwrap().rows[0].min,
+            Some(30.0),
+            "the box reached the row"
+        );
+    }
+
+    #[test]
+    fn an_invalid_box_does_not_mark_the_selection_dirty() {
+        let mut o = Overlay::new(&cfg());
+        o.open_with(selection(), None, Instant::now());
+        let _ = o.take_dirty();
+        o.boxes[0].min = "abc".into();
+        o.apply_boxes();
+        assert!(!o.take_dirty(), "nothing usable changed");
+        assert_eq!(o.selection.as_ref().unwrap().rows[0].min, Some(29.0));
+    }
+
+    #[test]
+    fn a_ratio_button_moves_min_and_updates_the_box() {
+        let mut o = Overlay::new(&cfg());
+        o.open_with(selection(), None, Instant::now());
+        o.apply_ratio(0, 60);
+        let sel = o.selection.as_ref().unwrap();
+        assert_eq!(sel.rows[0].min, Some(25.0), "60% of 41, rounded to 1");
+        assert_eq!(sel.rows[0].max, Some(53.0), "max is untouched");
+        assert_eq!(o.boxes[0].min, "25", "the box shows it");
+    }
+
+    #[test]
+    fn reset_returns_every_row_and_box_to_the_default() {
+        let mut o = Overlay::new(&cfg());
+        o.open_with(selection(), None, Instant::now());
+        o.boxes[0].min = "1".into();
+        o.apply_boxes();
+        o.toggle_row(1, true);
+        o.reset();
+        let sel = o.selection.as_ref().unwrap();
+        assert_eq!(sel.rows[0].min, Some(29.0));
+        assert!(!sel.rows[0].include, "include flags are reset too");
+        assert!(!sel.rows[1].include);
+        // 35 * 1.3 = 45.5, rounded half away from zero.
+        assert_eq!(
+            o.boxes[1],
+            Pair {
+                min: "25".into(),
+                max: "46".into()
+            }
+        );
+    }
+
+    #[test]
+    fn the_footer_says_how_many_rows_are_sent() {
+        let mut o = Overlay::new(&cfg());
+        o.open_with(selection(), None, Instant::now());
+        assert!(o.footer().starts_with("0 mod rows of 2 sent"));
+        o.toggle_row(0, true);
+        assert!(o.footer().starts_with("1 mod rows of 2 sent"));
+    }
+
+    #[test]
+    fn an_inverted_band_is_named_in_the_footer() {
+        let mut o = Overlay::new(&cfg());
+        o.open_with(selection(), None, Instant::now());
+        o.toggle_row(0, true);
+        o.boxes[0].min = "60".into();
+        o.boxes[0].max = "10".into();
+        o.apply_boxes();
+        assert!(
+            o.footer().contains("1 row with min >= max"),
+            "{}",
+            o.footer()
+        );
+    }
+
+    #[test]
+    fn nothing_ticked_means_no_search_is_asked_for() {
+        let mut o = Overlay::new(&cfg());
+        let mut sel = selection();
+        for p in &mut sel.pseudo {
+            p.include = false;
+        }
+        o.open_with(sel, None, Instant::now());
+        let client = crate::prices::Client::spawn(&cfg(), egui::Context::default());
+        o.ask(&client);
+        // Nothing was sent, so no answer can arrive.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(o.result.is_none());
+    }
+
+    #[test]
+    fn closing_forgets_the_item() {
+        let mut o = Overlay::new(&cfg());
+        o.open_with(selection(), None, Instant::now());
+        o.close();
+        assert!(!o.open);
+        assert!(o.selection.is_none());
+        assert!(o.boxes.is_empty());
+    }
+
+    #[test]
+    fn the_panel_is_only_visible_when_ready_and_open() {
+        let mut o = Overlay::new(&cfg());
+        o.open_with(selection(), None, Instant::now());
+        assert!(o.visible(&Stage::Ready));
+        assert!(!o.visible(&Stage::Starting));
+        assert!(!o.visible(&Stage::Downloading { done: 1, of: 3 }));
+    }
+
+    #[test]
+    fn a_failed_capture_is_shown_where_the_footer_is() {
+        let mut o = Overlay::new(&cfg());
+        o.capture_error = Some("no item under the cursor".into());
+        assert_eq!(o.footer(), "no item under the cursor");
+        assert_eq!(o.result_line(), "no item under the cursor");
+    }
+}

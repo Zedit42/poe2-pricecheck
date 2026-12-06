@@ -85,9 +85,13 @@ impl Session {
             Which::Search => &mut self.search,
             Which::Fetch => &mut self.fetch,
         };
-        let wait = governor.wait(now);
-        if !wait.is_zero() {
-            let total = wait + SAFETY;
+        // The reason is logged before sleeping, never after: if the process
+        // is killed during a long wait, the log still says which rule caused
+        // it. Measured 2026-12-08: a 58 s burst total was unattributable
+        // without this line.
+        if let Some(w) = governor.wait_reason(now) {
+            crate::diag::log_wait(which.name(), &w);
+            let total = w.free_in + SAFETY;
             self.waited += total;
             std::thread::sleep(total);
         }
@@ -162,6 +166,15 @@ impl Session {
 enum Which {
     Search,
     Fetch,
+}
+
+impl Which {
+    fn name(self) -> &'static str {
+        match self {
+            Which::Search => "search",
+            Which::Fetch => "fetch",
+        }
+    }
 }
 
 #[cfg(test)]

@@ -48,6 +48,36 @@ impl Problem {
     }
 }
 
+/// One rate limit wait, attributed to the rule that caused it.
+///
+/// Format, on one line so it greps:
+///   wait search window-full 5/5@10s free_in=9.4s unseen=5 policy=trade-search-request-limit
+pub fn log_wait(which: &str, w: &crate::governor::Wait) {
+    log(&format_wait(which, w));
+}
+
+/// The line `log_wait` writes. Separate so a test can check it without
+/// touching the log file.
+pub fn format_wait(which: &str, w: &crate::governor::Wait) -> String {
+    let kind = match w.kind {
+        crate::governor::WaitKind::Penalty => "penalty",
+        crate::governor::WaitKind::WindowFull => "window-full",
+    };
+    let rule = match &w.rule {
+        Some(r) => format!("{}/{}@{}s", r.used, r.max, r.window_secs),
+        None => "-".to_string(),
+    };
+    format!(
+        "wait {} {} {} free_in={:.1}s unseen={} policy={}",
+        which,
+        kind,
+        rule,
+        w.free_in.as_secs_f64(),
+        w.unseen_hits,
+        w.policy
+    )
+}
+
 /// Technical detail for the log, keyed by the same problems.
 pub fn log_origin(problem: Problem, detail: &str) {
     log(&format!("{problem:?}: {detail}"));
@@ -127,6 +157,56 @@ mod tests {
                 assert!(!m.contains(bad), "{p:?} leaks {bad}: {m}");
             }
         }
+    }
+
+    #[test]
+    fn a_wait_line_names_the_rule_that_caused_it() {
+        use crate::governor::{Wait, WaitKind};
+        use crate::ratelimit::Rule;
+        use std::time::Duration;
+
+        let w = Wait {
+            policy: "trade-search-request-limit".into(),
+            kind: WaitKind::WindowFull,
+            rule: Some(Rule {
+                max: 5,
+                window_secs: 10,
+                penalty_secs: 60,
+                used: 5,
+                active_penalty_secs: 0,
+            }),
+            free_in: Duration::from_millis(9400),
+            unseen_hits: 5,
+        };
+        let line = format_wait("search", &w);
+        assert!(
+            line.starts_with("wait search window-full 5/5@10s"),
+            "{line}"
+        );
+        assert!(line.contains("free_in=9.4s"), "{line}");
+        assert!(line.contains("unseen=5"), "{line}");
+        assert!(line.contains("policy=trade-search-request-limit"), "{line}");
+        // One line, so a grep over the log finds every wait.
+        assert!(!line.contains('\n'), "{line}");
+    }
+
+    #[test]
+    fn a_penalty_line_has_no_rule_to_name() {
+        use crate::governor::{Wait, WaitKind};
+        use std::time::Duration;
+
+        let w = Wait {
+            policy: "trade-search-request-limit".into(),
+            kind: WaitKind::Penalty,
+            rule: None,
+            free_in: Duration::from_secs(509),
+            unseen_hits: 0,
+        };
+        let line = format_wait("search", &w);
+        assert!(
+            line.contains("wait search penalty - free_in=509.0s"),
+            "{line}"
+        );
     }
 
     #[test]

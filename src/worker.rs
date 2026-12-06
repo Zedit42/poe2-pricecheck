@@ -108,6 +108,41 @@ fn launch(
     Ok(())
 }
 
+/// Capture one item and build the panel's selection. Called from the window
+/// thread when the hotkey fires. Returns the selection, or a sentence for the
+/// panel when nothing usable came back.
+pub fn capture_item(cfg: &Config, index: &SharedIndex) -> Result<Selection, String> {
+    let cap = crate::capture::capture(
+        crate::keyboard::send_copy_shortcut,
+        crate::capture::WAIT_BUDGET,
+    )
+    .map_err(|e| match e.to_string().as_str() {
+        s if s.contains("timeout") => "No item copied. Hover an item and press the key.".into(),
+        other => format!("The clipboard could not be read: {other}"),
+    })?;
+
+    if !crate::capture::looks_like_item(&cap.text) {
+        return Err("That does not look like an item. Hover an item in your inventory.".into());
+    }
+
+    let guard = index.lock().map_err(|_| "index lock".to_string())?;
+    let ix = guard
+        .as_ref()
+        .ok_or_else(|| "Game data is not loaded yet.".to_string())?;
+    let first = crate::parser::parse(&cap.text, ix, ItemClass::Other);
+    let class = crate::item_class::class_of(&first.base);
+    let item = crate::parser::parse(&cap.text, ix, class);
+    let sel = Selection::build(&item, &cfg.query);
+    crate::diag::log(&format!(
+        "capture {} ms to clipboard, {} rows, {} pseudo, {} unmatched",
+        cap.latency_ms,
+        sel.rows.len(),
+        sel.pseudo.len(),
+        sel.unmatched.len()
+    ));
+    Ok(sel)
+}
+
 /// Capture one item with the hotkey and report it. Called from the window
 /// thread when the hotkey fires; the clipboard round trip is short (tens of
 /// milliseconds) but it does block, so it is measured and reported.
