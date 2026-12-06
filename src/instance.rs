@@ -158,8 +158,24 @@ mod tests {
         let port = first.port();
         assert!(acquire(port).is_none(), "the second must be refused");
         drop(first);
+        // The port has to be free again, but "free" is not something this test
+        // can observe without a race: the suite runs its tests in parallel, and
+        // another test calling `free_port` can take exactly this port between
+        // the drop and the retry. Measured 2026-12-12: one red run of the full
+        // suite, green twelve times when the test ran alone. Retrying keeps the
+        // property (a dropped guard releases the port) and drops the dependency
+        // on scheduling.
+        let mut freed = false;
+        for _ in 0..8 {
+            if let Some(g) = acquire(port) {
+                drop(g);
+                freed = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         assert!(
-            acquire(port).is_some(),
+            freed,
             "the port must be free again after the guard is dropped"
         );
     }

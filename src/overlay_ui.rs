@@ -71,7 +71,7 @@ pub fn draw(ctx: &egui::Context, o: &mut Overlay, client: &Client, ui_scale: f32
             egui::CentralPanel::default()
                 .frame(panel_frame())
                 .show(ctx, |ui| {
-                    if body(ui, o, client, ui_scale) {
+                    if body(ui, ctx, o, client, ui_scale) {
                         reason = crate::overlay::CloseReason::Button;
                         keep_open = false;
                     }
@@ -111,9 +111,39 @@ pub fn draw(ctx: &egui::Context, o: &mut Overlay, client: &Client, ui_scale: f32
     }
 }
 
+/// A strip at the top of the panel that moves the window when dragged.
+///
+/// The panel has no title bar (`with_decorations(false)`), so without this there
+/// is nothing to grab and the remembered position could never be set. A drag is
+/// what writes the position into `state.toml` on close.
+fn drag_strip(ctx: &egui::Context, ui: &mut egui::Ui) {
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), 8.0),
+        egui::Sense::click_and_drag(),
+    );
+    let fill = if response.hovered() || response.dragged() {
+        egui::Color32::from_rgb(58, 60, 68)
+    } else {
+        egui::Color32::from_rgb(40, 41, 46)
+    };
+    ui.painter().rect_filled(rect, 0.0, fill);
+    if response.dragged() {
+        // The hint is only sent for a window that has focus; the panel takes
+        // focus when the user clicks in it, which is exactly when a drag starts.
+        ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+    }
+}
+
 /// Draws the body. Returns whether the Close button was pressed.
-fn body(ui: &mut egui::Ui, o: &mut Overlay, client: &Client, scale: f32) -> bool {
+fn body(
+    ui: &mut egui::Ui,
+    ctx: &egui::Context,
+    o: &mut Overlay,
+    client: &Client,
+    scale: f32,
+) -> bool {
     let mut close = false;
+    drag_strip(ctx, ui);
     ui.horizontal(|ui| {
         ui.heading("Price check");
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
