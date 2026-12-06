@@ -14,6 +14,7 @@ pub fn url_for(name: &str) -> Option<&'static str> {
         "stats" => Some("https://www.pathofexile.com/api/trade2/data/stats"),
         "items" => Some("https://www.pathofexile.com/api/trade2/data/items"),
         "static" => Some("https://www.pathofexile.com/api/trade2/data/static"),
+        "leagues" => Some("https://www.pathofexile.com/api/trade2/data/leagues"),
         _ => None,
     }
 }

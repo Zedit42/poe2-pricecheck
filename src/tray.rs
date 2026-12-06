@@ -70,6 +70,8 @@ pub struct Signals {
     pub open: AtomicBool,
     /// "Show status" was clicked: put the status panel on screen.
     pub status: AtomicBool,
+    /// "Settings" was clicked: put the settings window on screen.
+    pub settings: AtomicBool,
     pub quit: AtomicBool,
     wake: std::sync::Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
 }
@@ -79,6 +81,7 @@ impl Default for Signals {
         Signals {
             open: AtomicBool::new(false),
             status: AtomicBool::new(false),
+            settings: AtomicBool::new(false),
             quit: AtomicBool::new(false),
             wake: std::sync::Mutex::new(None),
         }
@@ -154,6 +157,9 @@ impl Tray {
         // current state has to be reachable from here for the rest of the
         // session. This is the only screen a ready tool can show.
         let show_status = MenuItem::new("Show status", true, None);
+        // Opacity, hotkey and league are the three things a user needs without
+        // editing a file, and the tray is the only way into the tool.
+        let settings = MenuItem::new("Settings", true, None);
         let quit = MenuItem::new("Quit", true, None);
         let menu = Menu::new();
         menu.append_items(&[
@@ -162,6 +168,7 @@ impl Tray {
             &hotkey,
             &PredefinedMenuItem::separator(),
             &show_status,
+            &settings,
             &PredefinedMenuItem::separator(),
             &quit,
         ])
@@ -188,6 +195,7 @@ impl Tray {
 
         let open_id = open.id().clone();
         let status_id = show_status.id().clone();
+        let settings_id = settings.id().clone();
         let quit_id = quit.id().clone();
 
         // Menu events arrive on the platform's menu thread. They only set
@@ -210,6 +218,9 @@ impl Tray {
                         } else if event.id == status_id {
                             crate::diag::log("tray menu: Show status clicked");
                             s.raise(&s.status);
+                        } else if event.id == settings_id {
+                            crate::diag::log("tray menu: Settings clicked");
+                            s.raise(&s.settings);
                         } else if event.id == quit_id {
                             crate::diag::log("tray quit clicked");
                             s.raise(&s.quit);
@@ -252,6 +263,17 @@ impl Tray {
             hotkey,
             state: State::Loading,
         })
+    }
+
+    /// The hotkey line in the menu, replaced when the settings window changes
+    /// the key. Without this the menu would keep naming the old one.
+    pub fn set_hotkey_label(&self, label: &str) -> bool {
+        let text = format!("Hotkey: {label}");
+        if text == self.hotkey.text() {
+            return false;
+        }
+        self.hotkey.set_text(text);
+        true
     }
 
     pub fn state(&self) -> State {

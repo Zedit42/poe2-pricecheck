@@ -490,6 +490,13 @@ fn main() {
             .and_then(|i| args.get(i + 1))
             .and_then(|s| s.parse::<f64>().ok())
             .map(std::time::Duration::from_secs_f64);
+        // `--settings` is the settings window's measurement path, for the same
+        // reason `--demo` exists: the tray menu cannot be clicked without a
+        // desktop. It opens the window on the first frame and does nothing else
+        // differently.
+        if args.iter().any(|a| a == "--settings") {
+            poe2_pricecheck_lib::gui::set_open_settings();
+        }
         start_app(demo, quit_after);
     }
 

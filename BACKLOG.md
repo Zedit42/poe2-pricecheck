@@ -27,6 +27,42 @@ both symptoms.
 
 ## Overlay
 
+### The settings window is connected but has never been clicked
+
+**What.** Tray → `Settings` opens a window with an opacity slider, a hotkey
+picker and a league combo box; every change is applied as it happens and the
+file is written when the window closes.
+
+**Measured.** `settings_flow` (nine tests) covers the sequence: a failed hotkey
+change stays pending instead of being recorded as done, an applied opacity is
+not sent twice, a new league reaches the search URL, a late league list does not
+replace a choice, and closing an untouched window pins nothing. `settings_ui`
+draws four headless frames, including an empty league list and a key that cannot
+bind.
+
+**Not measured.** Nobody has clicked a control. Whether the slider is usable,
+whether the combo box opens on a real window, and whether the opacity change is
+visible while dragging are open until a Windows run says so. The path exists for
+that run: `poe2-pricecheck gui --settings`, which opens the window on the first
+frame and logs `settings screen opened (measurement path)`.
+
+**What closes it.** One Windows run with the window open, dragging the slider
+and changing the key, and a log showing `settings: opacity N% ... applied`.
+
+### Changing the league mid-session
+
+**What.** The settings window changes the league, and the price thread reads it
+per request, so the next search uses the new one. `settings_flow::record` is
+tested, and `prices::league_from_path` reads the name back out of the URL.
+
+**Not measured.** No live search has been made after a league change. The
+league is the one part of the request that is not covered by the trade API
+governor: a wrong league answers 404, and the panel would show an empty result
+rather than an error.
+
+**What closes it.** A league change followed by a price check, with the search
+line in the log naming the new league.
+
 ### What the first Windows runs of the no-window build showed, and what fixed it
 
 Measured 2026-12-11 on Windows, from logs, before this round of fixes:
@@ -64,9 +100,23 @@ Alt+Tab and a look at the taskbar. The log now prints
 `tool window style: root applied to N of M window(s)` and names the hidden
 count, so a zero is explainable.
 
-### Translucency: wanted later, measured first
+### Translucency: shipped, and the cost is still unmeasured
 
-The panel is opaque on purpose today. A translucent panel needs
+**Shipped.** The panel is translucent: `WS_EX_LAYERED` plus
+`SetLayeredWindowAttributes` from `win_style::set_alpha`, at 80 % by default,
+adjustable from the settings window and from `config.toml`. The log names the
+call and its result, so a refusal on Windows is visible rather than guessed:
+`panel opacity: 80% (alpha 204) applied`.
+
+**Still unmeasured.** The GPU and CPU cost of the translucent panel against an
+opaque one. Nothing here contradicts the reason this project exists only if the
+number turns out small; that is an assumption until it is measured. If it is
+expensive, the default goes back to opaque and the setting stays.
+
+The paragraph below is the original note, kept because the reasoning still
+applies to the measurement.
+
+The panel was opaque on purpose until this round. A translucent panel needs
 `WS_EX_LAYERED` (per-pixel alpha), which has a GPU cost, and this project exists
 to be lighter than the tools that pay it. Requested design: dark translucent
 background at 80 % opacity, rounded corners, adjustable from `config.toml`.

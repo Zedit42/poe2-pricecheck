@@ -451,6 +451,35 @@ reset is a drop of that layer rather than a recomputation per row.
 
 ---
 
+## 12. Settings window
+
+Opened from the tray menu (`Settings`). A viewport like the others: it exists
+only while it is open and produces no frames when it is closed.
+
+| control | behaviour |
+|---|---|
+| opacity slider, 20–100 | applied on every step: it is the live preview |
+| hotkey: modifiers and key | registered when the key is one the game can bind |
+| league | a combo box filled from `/data/leagues`; the next search uses it |
+
+Rules, each of which is a way the window could lie about what it did:
+
+* A key the game cannot bind is named in red under the box and **not**
+  registered. The previous key stays live, so a half-typed value never
+  unregisters a working one.
+* A key that fails to register stays pending: the same request comes back on
+  the next frame with the reason beside it. Recording it as applied would leave
+  the box showing a key that does nothing.
+* Only fields that differ from `config.toml` are written to `state.toml`.
+  Writing an unedited value would pin it and make a later edit of the config
+  file silently ineffective.
+* Nothing is written while the slider moves. A save per step is a file write
+  per frame of a drag; the file is written once, when the window closes, and
+  once more if the tool is quit with the window open.
+* The league list is fetched once per launch on a thread of its own. The window
+  opens instantly with an empty list and fills in when the answer lands; a
+  league already picked is not replaced by the arrival.
+
 ## Config keys (all optional, defaults shown)
 
 ```toml
@@ -499,6 +528,13 @@ Measured, with the command that produced it:
 | the panel survives ten open/close cycles | `gui::lifetime_tests::the_panel_survives_ten_open_close_cycles` |
 | a failed capture leaves no stale boxes | `gui::lifetime_tests::a_failed_capture_after_a_good_one_leaves_no_stale_boxes` |
 | opacity clamps instead of disappearing | `win_style::alpha_tests` , five tests |
+| a failed hotkey change is offered again | `settings_flow::tests::a_failed_hotkey_is_offered_again` |
+| an applied opacity is not asked for twice | `settings_flow::tests::an_applied_opacity_is_not_asked_for_twice` |
+| a new league reaches the search URL | `settings_flow::tests::a_new_league_reaches_the_search_path` |
+| a late league list does not replace a choice | `settings_flow::tests::a_late_league_list_does_not_replace_a_choice` |
+| an untouched settings window pins nothing | `settings_flow::tests::closing_an_untouched_window_pins_nothing` |
+| the current leagues come from `/data/leagues` | `leagues::tests`, eight tests over a captured response |
+| the settings window draws, empty list and bad key included | `settings_ui::tests`, four headless frames |
 
 **Not measured, and not to be described as if it were:**
 
@@ -520,6 +556,15 @@ Measured, with the command that produced it:
   above was the reason for a default that measured 0 results on real items.
 * **Pseudo rules other than the six wired here** are listed below as not
   computed. `stats.json` holds 36 pseudo ids; six are used.
+
+### Not measured
+
+* The settings window has never been seen on Windows. It is drawn in a headless
+  frame and its decisions are tested, but whether the slider is usable, whether
+  the combo box opens and whether the opacity change is visible while dragging
+  are open questions until a Windows run says so.
+* No control has been clicked by a person. Every path is exercised by calling
+  the function the click would call.
 
 ## What Phase 4 measured
 

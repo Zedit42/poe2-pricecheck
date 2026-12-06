@@ -43,6 +43,10 @@ pub struct Outcome {
 
 pub struct Client {
     tx: Sender<Selection>,
+    /// The league in use. Replaced when the settings window changes it: the
+    /// worker thread reads it per request, so a change takes effect on the next
+    /// search instead of needing a restart.
+    league: Arc<std::sync::Mutex<String>>,
     rx: Receiver<Outcome>,
     /// False once the worker thread has returned.
     alive: Arc<AtomicBool>,
@@ -65,6 +69,8 @@ impl Client {
         // worker is writing into.
         let block = Arc::new(crate::session::BlockClock::default());
         let thread_block = Arc::clone(&block);
+        let league = Arc::new(std::sync::Mutex::new(cfg.league.clone()));
+        let thread_league = Arc::clone(&league);
 
         std::thread::spawn(move || {
             let mut session = Session::with_block(&cfg.user_agent, thread_block);
@@ -78,7 +84,7 @@ impl Client {
                     crate::overlay_ui::VIEWPORT,
                 ));
             });
-            let url = cfg.search_path();
+            let league = thread_league;
             let quiet = Duration::from_millis(cfg.query.debounce_ms);
 
             while let Ok(first) = inbox.recv() {
@@ -87,6 +93,10 @@ impl Client {
                 };
                 let began = Instant::now();
                 let before = session.waited;
+                let url = format!(
+                    "https://www.pathofexile.com/api/trade2/search/poe2/{}",
+                    crate::config::urlencode(&league.lock().map(|l| l.clone()).unwrap_or_default())
+                );
                 let mut o = run_one(&mut session, &url, &sel);
                 o.waited_ms = session.waited.saturating_sub(before).as_millis();
                 o.took_ms = began.elapsed().as_millis();
@@ -103,6 +113,7 @@ impl Client {
             rx,
             alive,
             block,
+            league: league.clone(),
         }
     }
 
@@ -119,6 +130,13 @@ impl Client {
             newest = Some(next);
         }
         newest
+    }
+
+    /// The league changed in the settings window. The next search uses it.
+    pub fn set_league(&self, _path: String) {
+        if let Ok(mut l) = self.league.lock() {
+            *l = league_from_path(&_path);
+        }
     }
 
     /// Seconds left on the rate limit block, or `None` when nothing is
@@ -260,5 +278,51 @@ mod tests {
         };
         assert_eq!(o.total, 34);
         assert!(o.error.is_none());
+    }
+}
+
+/// The league name out of a search path, which is where the settings window
+/// hands it over. Kept small and tested: a wrong league is a 404 on every
+/// search, and the panel would look merely empty.
+fn league_from_path(path: &str) -> String {
+    let tail = path.rsplit('/').next().unwrap_or("");
+    percent_decode(tail)
+}
+
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            let hex = std::str::from_utf8(&b[i + 1..i + 3]).unwrap_or("");
+            if let Ok(v) = u8::from_str_radix(hex, 16) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+#[cfg(test)]
+mod league_tests {
+    use super::*;
+
+    #[test]
+    fn the_league_is_read_back_out_of_the_path() {
+        assert_eq!(
+            league_from_path("https://www.pathofexile.com/api/trade2/search/poe2/Standard"),
+            "Standard"
+        );
+        assert_eq!(
+            league_from_path(
+                "https://www.pathofexile.com/api/trade2/search/poe2/Runes%20of%20Aldur"
+            ),
+            "Runes of Aldur"
+        );
     }
 }

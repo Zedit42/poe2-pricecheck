@@ -15,6 +15,17 @@ pub struct Settings {
     /// position uses. `None` until the user moves it, which is what makes the
     /// default position a default rather than a stored value.
     pub panel_at: Option<(f32, f32)>,
+    /// Panel opacity as a percentage, set from the settings window. `None`
+    /// means "whatever `config.toml` says", so a user who never opened the
+    /// settings window keeps the file's value.
+    pub opacity: Option<u8>,
+    /// Hotkey chosen in the settings window, and its modifiers. `None` means
+    /// "from `config.toml`". Kept apart from the config file because the config
+    /// belongs to the user and the application never rewrites it.
+    pub hotkey: Option<String>,
+    pub hotkey_modifiers: Option<Vec<String>>,
+    /// League chosen in the settings window. `None` means "from `config.toml`".
+    pub league: Option<String>,
 }
 
 impl Default for Settings {
@@ -22,6 +33,10 @@ impl Default for Settings {
         Settings {
             show_tip: true,
             panel_at: None,
+            opacity: None,
+            hotkey: None,
+            hotkey_modifiers: None,
+            league: None,
         }
     }
 }
@@ -45,6 +60,38 @@ impl Settings {
                 .get("ui")
                 .and_then(|u| u.get("panel_y"))
                 .and_then(|v| v.as_float().or_else(|| v.as_integer().map(|i| i as f64)));
+            if let Some(v) = doc
+                .get("ui")
+                .and_then(|u| u.get("opacity"))
+                .and_then(|v| v.as_integer())
+            {
+                // A value outside the clamp is a broken file, not a request
+                // for an invisible panel: fall back to the file default.
+                if (1..=100).contains(&v) {
+                    s.opacity = Some(v as u8);
+                }
+            }
+            if let Some(v) = doc
+                .get("ui")
+                .and_then(|u| u.get("hotkey"))
+                .and_then(|v| v.as_str())
+            {
+                if !v.trim().is_empty() {
+                    s.hotkey = Some(v.to_string());
+                }
+            }
+            if let Some(v) = get_modifiers(&doc) {
+                s.hotkey_modifiers = Some(v);
+            }
+            if let Some(v) = doc
+                .get("ui")
+                .and_then(|u| u.get("league"))
+                .and_then(|v| v.as_str())
+            {
+                if !v.trim().is_empty() {
+                    s.league = Some(v.to_string());
+                }
+            }
             if let (Some(x), Some(y)) = (x, y) {
                 // A position that is not a number is not a position. NaN would
                 // poison every comparison downstream.
@@ -66,8 +113,53 @@ impl Settings {
         if let Some((x, y)) = self.panel_at {
             out.push_str(&format!("panel_x = {x:.0}\npanel_y = {y:.0}\n"));
         }
+        if let Some(v) = self.opacity {
+            out.push_str(&format!("opacity = {v}\n"));
+        }
+        if let Some(v) = &self.hotkey {
+            out.push_str(&format!("hotkey = {}\n", toml_string(v)));
+        }
+        if let Some(v) = &self.hotkey_modifiers {
+            let items: Vec<String> = v.iter().map(|m| toml_string(m)).collect();
+            out.push_str(&format!("hotkey_modifiers = [{}]\n", items.join(", ")));
+        }
+        if let Some(v) = &self.league {
+            out.push_str(&format!("league = {}\n", toml_string(v)));
+        }
         out
     }
+}
+
+/// A TOML basic string. The only characters that matter here are the quote and
+/// the backslash; a league named `Standard` needs neither, but a hotkey of `\\`
+/// or a name with a quote would otherwise write a file that cannot be read back.
+fn toml_string(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            _ => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Reads `hotkey_modifiers` as a string array. Anything else is ignored rather
+/// than guessed at, like every other field in this file.
+fn get_modifiers(doc: &toml::Value) -> Option<Vec<String>> {
+    let arr = doc
+        .get("ui")
+        .and_then(|u| u.get("hotkey_modifiers"))
+        .and_then(|v| v.as_array())?;
+    let mut out = Vec::with_capacity(arr.len());
+    for v in arr {
+        out.push(v.as_str()?.to_string());
+    }
+    Some(out)
 }
 
 pub fn path() -> Option<PathBuf> {
@@ -117,17 +209,29 @@ mod tests {
         let s = Settings {
             show_tip: false,
             panel_at: None,
+            opacity: None,
+            hotkey: None,
+            hotkey_modifiers: None,
+            league: None,
         };
         assert_eq!(Settings::parse(&s.to_toml()), s);
         let s = Settings {
             show_tip: true,
             panel_at: Some((640.0, 480.0)),
+            opacity: None,
+            hotkey: None,
+            hotkey_modifiers: None,
+            league: None,
         };
         assert_eq!(Settings::parse(&s.to_toml()), s);
         // A negative position is a real position: the left monitor.
         let s = Settings {
             show_tip: true,
             panel_at: Some((-1500.0, 200.0)),
+            opacity: None,
+            hotkey: None,
+            hotkey_modifiers: None,
+            league: None,
         };
         assert_eq!(Settings::parse(&s.to_toml()), s);
     }
@@ -155,6 +259,10 @@ mod tests {
         let first = Settings {
             show_tip: false,
             panel_at: None,
+            opacity: None,
+            hotkey: None,
+            hotkey_modifiers: None,
+            league: None,
         };
         save_to(&p, &first).unwrap();
         let mut again = load_from(&p);
@@ -164,6 +272,65 @@ mod tests {
         assert!(!back.show_tip, "show_tip was lost");
         assert_eq!(back.panel_at, Some((300.0, 400.0)));
         let _ = std::fs::remove_file(&p);
+    }
+
+    /// Everything the settings window can change has to survive a restart:
+    /// that window is the only way to set an opacity, a hotkey or a league
+    /// without editing a file by hand.
+    #[test]
+    fn the_settings_window_choices_round_trip() {
+        let s = Settings {
+            show_tip: false,
+            panel_at: None,
+            opacity: Some(65),
+            hotkey: Some("F5".into()),
+            hotkey_modifiers: Some(vec!["ctrl".into(), "alt".into()]),
+            league: Some("HC Runes of Aldur".into()),
+        };
+        assert_eq!(Settings::parse(&s.to_toml()), s);
+    }
+
+    /// `None` is not the same as a value: it means "the config file decides",
+    /// so a user who never opened the settings window keeps `config.toml`.
+    #[test]
+    fn an_unset_choice_stays_unset() {
+        let s = Settings {
+            show_tip: true,
+            panel_at: None,
+            opacity: None,
+            hotkey: None,
+            hotkey_modifiers: None,
+            league: None,
+        };
+        let back = Settings::parse(&s.to_toml());
+        assert_eq!(back.opacity, None);
+        assert_eq!(back.hotkey, None);
+        assert_eq!(back.hotkey_modifiers, None);
+        assert_eq!(back.league, None);
+    }
+
+    /// A hotkey of `\\` or a league with a quote would write a file that could
+    /// not be read back. The writer escapes them.
+    #[test]
+    fn awkward_characters_survive_the_file() {
+        let s = Settings {
+            show_tip: true,
+            panel_at: None,
+            opacity: Some(80),
+            hotkey: Some("\\".into()),
+            hotkey_modifiers: None,
+            league: Some(r#"The "hard" league"#.into()),
+        };
+        assert_eq!(Settings::parse(&s.to_toml()), s);
+    }
+
+    /// 0 would make the panel invisible and 200 would silently wrap. Neither is
+    /// a request; both are a file somebody edited by hand.
+    #[test]
+    fn an_impossible_opacity_is_ignored() {
+        assert_eq!(Settings::parse("[ui]\nopacity = 0\n").opacity, None);
+        assert_eq!(Settings::parse("[ui]\nopacity = 200\n").opacity, None);
+        assert_eq!(Settings::parse("[ui]\nopacity = 80\n").opacity, Some(80));
     }
 
     #[test]
@@ -191,6 +358,10 @@ mod tests {
             &Settings {
                 show_tip: false,
                 panel_at: None,
+                opacity: None,
+                hotkey: None,
+                hotkey_modifiers: None,
+                league: None,
             },
         )
         .unwrap();

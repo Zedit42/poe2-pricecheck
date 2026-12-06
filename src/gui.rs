@@ -118,8 +118,8 @@ pub struct Ui {
     /// registration happens here and not on the worker.
     ///
     /// Never read after construction on purpose: the field exists for its
-    /// `Drop`, which unregisters the hotkey.
-    _hotkey: Option<crate::hotkey::Binding>,
+    /// `Drop`, which unregisters the hotkey. See `hotkey_binding` below, which
+    /// is the live one and is replaced when the settings window changes the key.
     hotkey_error: Option<String>,
     cfg: Config,
     index: crate::worker::SharedIndex,
@@ -170,6 +170,21 @@ pub struct Ui {
     /// When the running capture started, so a capture whose answer never
     /// arrived can be detected instead of blocking every later press for ever.
     capture_began: Option<Instant>,
+    /// The settings window's state, and the state last applied. The two are
+    /// compared every frame: the window is a draft, and only what differs is
+    /// acted on.
+    settings_open: bool,
+    /// The draft and the state last applied, with the order the changes are
+    /// acted on in. Lives in `settings_flow` so the sequence is tested.
+    settings_flow: crate::settings_flow::Flow,
+    /// The live hotkey. Taken out to swap it, put back so the registration
+    /// lives exactly as long as the process.
+    hotkey_binding: Option<crate::hotkey::Binding>,
+    /// The league list, fetched once per launch at most. Empty until it
+    /// arrives, which the window has to draw through.
+    league_list: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    /// A note shown under the opacity slider when the platform refused it.
+    opacity_note: String,
     /// How many frames were skipped, and how many different reasons were seen.
     /// A log with one line cannot say whether the loop ran once or ten thousand
     /// times, which is the whole question when the panel stops opening.
@@ -237,7 +252,57 @@ impl Ui {
                 }
             };
 
+        let open_settings = OPEN_SETTINGS.load(std::sync::atomic::Ordering::SeqCst);
+
+        // The settings window starts from what is in effect. Built here, after
+        // the settings file was read, so the controls show the values actually
+        // in use rather than the config file's defaults.
+        let flow = crate::settings_flow::Flow::begin(cfg, settings, &[]);
+
         let quit = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+
+        // The league list decides what the settings window offers. It is
+        // fetched on a thread of its own, once per launch at most: the window
+        // must open instantly even when the network is slow or absent, so it
+        // draws with an empty list and fills in when the answer lands.
+        let league_list = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        {
+            let slot = league_list.clone();
+            let cfg = cfg.clone();
+            let ctx = ctx.clone();
+            std::thread::spawn(move || {
+                let ua = cfg.user_agent.clone();
+                let cache = match crate::cache::Cache::default_root() {
+                    Ok(root) => crate::cache::Cache::new(root, cfg.ttl_hours),
+                    Err(e) => {
+                        diag::log(&format!("league list unavailable: {e}"));
+                        return;
+                    }
+                };
+                let list = match crate::leagues::cached(&cache) {
+                    Some(l) => {
+                        diag::log(&format!("leagues: {} from cache", l.len()));
+                        l
+                    }
+                    None => match crate::leagues::fetch(&crate::http::Client::new(&ua), &cache) {
+                        Ok(l) => {
+                            diag::log(&format!("leagues: {} fetched", l.len()));
+                            l
+                        }
+                        Err(e) => {
+                            diag::log(&format!("leagues: fetch failed: {e}"));
+                            return;
+                        }
+                    },
+                };
+                let ids: Vec<String> = list.into_iter().map(|l| l.id).collect();
+                if let Ok(mut slot) = slot.lock() {
+                    *slot = ids;
+                }
+                // The window may already be open and showing an empty list.
+                ctx.request_repaint();
+            });
+        }
 
         // The only place a trade request is ever sent from. It is created here,
         // with the window's context, so an answer repaints the panel instead of
@@ -292,7 +357,6 @@ impl Ui {
                 tray,
                 signals,
                 quit_requested: quit,
-                _hotkey: hotkey,
                 hotkey_error,
                 cfg: cfg.clone(),
                 index,
@@ -309,6 +373,11 @@ impl Ui {
                 demo_open: false,
                 opened_at: Instant::now(),
                 settings: settings.clone(),
+                settings_open: open_settings,
+                settings_flow: flow,
+                hotkey_binding: hotkey,
+                league_list,
+                opacity_note: String::new(),
                 saved_panel_at: settings.panel_at,
                 last_skip: None,
                 capture_began: None,
@@ -481,6 +550,11 @@ impl Ui {
             // `WM_CLOSE` is issued beside it because it is the path the window
             // manager itself uses. The two log lines separate the possible
             // failures: no "shutting down" means the flag was never read.
+            // A quit with the window open must not lose what was chosen while
+            // it was open: the file is written once on the way out.
+            if self.settings_open {
+                self.close_settings();
+            }
             diag::log("shutting down (tray quit)");
             self.quit_requested
                 .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -498,6 +572,21 @@ impl Ui {
         if crate::tray::Signals::take(&self.signals.status) {
             diag::log("status screen opened");
             self.panels.open_status();
+            ctx.request_repaint();
+        }
+        if crate::tray::Signals::take(&self.signals.settings) {
+            // The league list may have landed since the last time the window
+            // was open, and the draft starts from what is in effect.
+            self.refresh_leagues();
+            // A fresh draft every time, so a value abandoned in a previous
+            // visit is not silently applied on the next one.
+            self.settings_flow = crate::settings_flow::Flow::begin(
+                &self.cfg,
+                &self.settings,
+                &self.league_snapshot(),
+            );
+            self.settings_open = true;
+            diag::log("settings screen opened");
             ctx.request_repaint();
         }
         if crate::tray::Signals::take(&self.signals.open) {
@@ -623,7 +712,11 @@ impl Ui {
     /// exist and get painted, and the log counts them. After that a frame is
     /// drawn only when something is open.
     fn should_draw(&self) -> bool {
-        self.frames < 5 || self.overlay.open || self.panels.any_open() || self.quitting
+        self.frames < 5
+            || self.overlay.open
+            || self.panels.any_open()
+            || self.settings_open
+            || self.quitting
     }
 
     /// Everything the status screen shows, gathered where it can be tested.
@@ -643,6 +736,138 @@ impl Ui {
                 .map(|p| p.display().to_string())
                 .unwrap_or_else(|| "(no log file)".to_string()),
             version: env!("CARGO_PKG_VERSION").to_string(),
+        }
+    }
+
+    /// The league list as it stands, copied out of the shared slot.
+    fn league_snapshot(&self) -> Vec<String> {
+        self.league_list
+            .lock()
+            .map(|l| l.clone())
+            .unwrap_or_default()
+    }
+
+    /// Fills the open window's league list once the fetch lands. Only the list
+    /// is touched, so a league the user already picked survives.
+    fn refresh_leagues(&mut self) {
+        let list = self.league_snapshot();
+        if list.is_empty() {
+            return;
+        }
+        self.settings_flow.refresh_leagues(&list);
+    }
+
+    /// Draws the settings window and acts on what changed, in the order the
+    /// flow decides.
+    fn settings_frame(&mut self, ctx: &egui::Context) {
+        if !self.settings_open {
+            return;
+        }
+        self.refresh_leagues();
+        let note = self.opacity_note.clone();
+        let Some((dismissal, _edited)) = crate::settings_ui::draw(
+            ctx,
+            &mut self.settings_open,
+            &mut self.settings_flow.draft,
+            &self.settings_flow.applied,
+            &note,
+        ) else {
+            self.apply_settings(ctx);
+            return;
+        };
+        self.apply_settings(ctx);
+        if matches!(dismissal, Dismissal::Close | Dismissal::NeverAgain) {
+            self.close_settings();
+        }
+        ctx.request_repaint();
+    }
+
+    /// Everything the window asked for, applied now. Called on every frame the
+    /// window is open, including the frame it is closed on, so a click on
+    /// "Apply and close" is not thrown away.
+    fn apply_settings(&mut self, ctx: &egui::Context) {
+        let actions = self.settings_flow.take_actions();
+
+        // Which field changes, and what the log says, is decided in
+        // `settings_flow::record`; what only a live window can do is here.
+        let lines = crate::settings_flow::record(&actions, &mut self.cfg, &mut self.settings);
+        for l in &lines {
+            diag::log(l);
+        }
+
+        if let Some(percent) = actions.opacity {
+            self.overlay.opacity = percent;
+            self.settings_flow.mark_opacity(percent);
+            // Applied to the panel itself if it is on screen; otherwise the
+            // next open picks it up from `overlay.opacity`.
+            let alpha = crate::win_style::opacity_byte(percent);
+            let applied = match self.panel_hwnd() {
+                Some(h) => crate::win_style::set_alpha(h, alpha),
+                None => true,
+            };
+            self.opacity_note = if applied {
+                format!("{percent}% (alpha {alpha})")
+            } else {
+                format!("{percent}% — this platform refused the translucency")
+            };
+            diag::log(&format!(
+                "settings: opacity {}% (alpha {alpha}) {}",
+                percent,
+                if applied { "applied" } else { "refused" }
+            ));
+            // Written once, when the window closes: a save per slider step
+            // would be a file write on every frame of a drag.
+        }
+
+        if let Some((key, modifiers)) = actions.hotkey.clone() {
+            // The old registration is dropped by the replacement, so the key
+            // is never bound twice and a failed swap puts the old one back.
+            match crate::hotkey::Binding::register(&key, &modifiers) {
+                Ok(binding) => {
+                    let label = if modifiers.is_empty() {
+                        key.clone()
+                    } else {
+                        format!("{}+{}", modifiers.join("+"), key)
+                    };
+                    self.hotkey_binding = Some(binding);
+                    self.app.hotkey_label = label.clone();
+                    self.settings_flow.mark_hotkey(&key, &modifiers);
+                    diag::log(&format!(
+                        "settings: hotkey now {label} code={:?} id={}",
+                        self.hotkey_binding.as_ref().map(|b| b.code()),
+                        self.hotkey_binding.as_ref().map(|b| b.id()).unwrap_or(0)
+                    ));
+                    if let Some(t) = &self.tray {
+                        let _ = t.set_hotkey_label(&label);
+                    }
+                }
+                Err(e) => {
+                    // Kept as pending: the next frame offers the same key
+                    // again, with the reason beside it.
+                    diag::log(&format!("settings: hotkey {key} not registered: {e}"));
+                    self.settings_flow.mark_hotkey_failed(e.to_string());
+                }
+            }
+        }
+
+        if let Some(league) = actions.league.clone() {
+            self.settings_flow.mark_league(&league);
+            // The panel's next search has to go to the new league.
+            self.prices.set_league(self.cfg.search_path());
+            ctx.request_repaint();
+        }
+    }
+
+    fn close_settings(&mut self) {
+        self.settings_open = false;
+        let mut s = self.settings.clone();
+        self.settings_flow.finish(&mut s, &self.cfg);
+        match crate::settings::save(&s) {
+            Ok(()) => {
+                self.settings = s;
+                diag::log("settings screen closed: choices saved to state.toml");
+            }
+            Err(e) => diag::log(&format!("settings screen closed; save failed: {e}")),
         }
     }
 
@@ -728,6 +953,9 @@ impl eframe::App for Ui {
             // back off screen rather than hidden.
             ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(OFF_SCREEN_AT));
             diag::log("root window put back off screen after its first frame");
+        }
+        if self.frames == 1 && self.settings_open {
+            diag::log("settings screen opened (measurement path)");
         }
         if self.frames == 1 {
             if let Some(sel) = self.demo.take() {
@@ -815,9 +1043,11 @@ impl eframe::App for Ui {
             }
         }
 
+        self.settings_frame(ctx);
+
         // The tool window style has to be re-applied when a viewport appears:
         // egui creates a fresh native window for each one.
-        if self.overlay.open || self.panels.any_open() {
+        if self.overlay.open || self.panels.any_open() || self.settings_open {
             let r = crate::win_style::apply();
             if r.applied > 0 {
                 diag::log(&format!("tool window style: process {}", r.line()));
@@ -861,6 +1091,14 @@ impl eframe::App for Ui {
         // Quitting is the tray menu or the worker's Quit action. There is no
         // window to close.
     }
+}
+
+/// Asks the next launch to open the settings window on its first frame. Only
+/// the measurement path uses it; the tray menu is the real entry point.
+static OPEN_SETTINGS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_open_settings() {
+    OPEN_SETTINGS.store(true, std::sync::atomic::Ordering::SeqCst);
 }
 
 /// Opens the event loop and blocks until the application quits.
