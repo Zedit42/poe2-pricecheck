@@ -17,6 +17,11 @@ use std::time::Instant;
 /// the tip and the failure panel use it; the price check always has one.
 pub const PLACEHOLDER_AT: egui::Pos2 = egui::pos2(80.0, 80.0);
 
+/// The panel's viewport, in one place. The rate limit countdown asks for a
+/// repaint by id, and a repaint aimed at an id the panel does not use is a
+/// repaint nobody reads.
+pub const VIEWPORT: &str = "overlay";
+
 /// Colours and metrics in one place so the panel looks like one panel.
 ///
 /// The reference is Awakened PoE Trade / Exiled Exchange 2: a dark translucent
@@ -115,7 +120,7 @@ pub fn draw(ctx: &egui::Context, o: &mut Overlay, client: &Client, ui_scale: f32
         .with_active(true);
 
     ctx.show_viewport_immediate(
-        egui::ViewportId::from_hash_of("overlay"),
+        egui::ViewportId::from_hash_of(VIEWPORT),
         builder,
         |ctx, _class| {
             // Panel background: opaque on purpose. A translucent overlay over a
@@ -315,11 +320,31 @@ fn body(
     // ---- 4. the two headline numbers --------------------------------------
     ui.horizontal(|ui| match &o.result {
         None => {
-            ui.label(
-                egui::RichText::new("searching...")
-                    .color(theme::MUTED)
-                    .size(12.0),
-            );
+            // A block is not a search in progress, and saying "searching..."
+            // through a 509 s wait is what made the tool look hung. The
+            // countdown is the number the user needs: measured 2026-12-14.
+            match client.blocked_for() {
+                Some(secs) => {
+                    ui.label(
+                        egui::RichText::new(format!("rate limited, {secs} s"))
+                            .color(theme::WARN)
+                            .strong()
+                            .size(12.0),
+                    );
+                    ui.label(
+                        egui::RichText::new("it retries by itself when the block ends")
+                            .color(theme::MUTED)
+                            .size(10.0),
+                    );
+                }
+                None => {
+                    ui.label(
+                        egui::RichText::new("searching...")
+                            .color(theme::MUTED)
+                            .size(12.0),
+                    );
+                }
+            }
         }
         Some(r) if r.error.is_some() => {
             ui.label(

@@ -46,6 +46,9 @@ pub struct Client {
     rx: Receiver<Outcome>,
     /// False once the worker thread has returned.
     alive: Arc<AtomicBool>,
+    /// The rate limit block, so the panel can count it down instead of
+    /// showing "searching..." for the whole wait.
+    block: Arc<crate::session::BlockClock>,
 }
 
 impl Client {
@@ -57,9 +60,24 @@ impl Client {
         let alive = Arc::new(AtomicBool::new(true));
         let thread_alive = alive.clone();
         let cfg = cfg.clone();
+        // The clock is created here, before the thread, and shared with the
+        // session inside it: whoever draws the panel needs the same object the
+        // worker is writing into.
+        let block = Arc::new(crate::session::BlockClock::default());
+        let thread_block = Arc::clone(&block);
 
         std::thread::spawn(move || {
-            let mut session = Session::new(&cfg.user_agent);
+            let mut session = Session::with_block(&cfg.user_agent, thread_block);
+            // Repainting from the worker is what makes the countdown move. The
+            // panel has no tick of its own, by design: an idle tool draws
+            // nothing, so the only frames that exist are the ones something
+            // asked for.
+            let wake_for_clock = wake.clone();
+            session.set_wake(move || {
+                wake_for_clock.request_repaint_of(egui::ViewportId::from_hash_of(
+                    crate::overlay_ui::VIEWPORT,
+                ));
+            });
             let url = cfg.search_path();
             let quiet = Duration::from_millis(cfg.query.debounce_ms);
 
@@ -80,7 +98,12 @@ impl Client {
             thread_alive.store(false, Ordering::Relaxed);
         });
 
-        Client { tx, rx, alive }
+        Client {
+            tx,
+            rx,
+            alive,
+            block,
+        }
     }
 
     /// Asks for a count. Never blocks.
@@ -96,6 +119,12 @@ impl Client {
             newest = Some(next);
         }
         newest
+    }
+
+    /// Seconds left on the rate limit block, or `None` when nothing is
+    /// blocked. Read every frame by the panel.
+    pub fn blocked_for(&self) -> Option<u64> {
+        self.block.remaining()
     }
 
     /// False once the worker thread has died. The overlay reports it once

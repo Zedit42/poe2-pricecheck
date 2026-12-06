@@ -86,6 +86,15 @@ impl Governor {
     /// Replaces the rules with the ones from a response. Called after every
     /// request, so the governor follows the server rather than a copy of it.
     pub fn observe(&mut self, rules: &[Rule], now: Instant) {
+        // A response that carries no rate limit headers says nothing about the
+        // policy; it does not say the policy is empty. Measured 2026-12-14: a
+        // 429 carries only `Retry-After`, and replacing the rules with an empty
+        // list made the governor forget the policy it had. `wait_reason` then
+        // had no rule to be full, so the very next request went out immediately
+        // and earned a fresh block: the tool never recovered on its own.
+        if rules.is_empty() {
+            return;
+        }
         self.rules = rules.to_vec();
         self.hits.resize_with(self.rules.len(), VecDeque::new);
         self.seen_used.resize(self.rules.len(), 0);
@@ -422,6 +431,26 @@ mod tests {
             !g.wait(t0 + Duration::from_millis(1)).is_zero(),
             "the fifth request in the window must wait"
         );
+    }
+
+    /// Measured 2026-12-14: every 429 wiped the policy, because a 429 carries
+    /// no rate limit headers. With no rules the governor cannot see a full
+    /// window, so it sent again at once and earned another block.
+    #[test]
+    fn a_headerless_response_keeps_the_policy() {
+        let mut g = Governor::new("trade-search-request-limit");
+        let t0 = Instant::now();
+        g.observe(&search_rules(), t0);
+        assert_eq!(g.rule_count(), 4);
+        g.observe(&[], t0);
+        assert_eq!(g.rule_count(), 4, "an empty header set says nothing");
+        g.record(t0);
+        g.record(t0);
+        g.record(t0);
+        g.record(t0);
+        g.record(t0);
+        let w = g.wait_reason(t0).expect("the 5 per 10 s rule is full");
+        assert_eq!(w.kind, WaitKind::WindowFull);
     }
 
     #[test]
