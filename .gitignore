@@ -1,4 +1,7 @@
 /target
-config.toml
+# The user's own configuration file. The pattern is anchored to the repository
+# root on purpose: an unanchored `config.toml` also matches `.cargo/config.toml`,
+# which must be committed (it carries the static CRT flag).
+/config.toml
 *.local
 .DS_Store

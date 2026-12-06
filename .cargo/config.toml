@@ -1,0 +1,11 @@
+# Static CRT for the Windows target.
+#
+# Without this the executable needs VCRUNTIME140.dll, which is only present
+# when the Visual C++ redistributable happens to be installed. The tool is
+# handed to people who double-click an .exe and nothing else, so it has to be
+# one file with no runtime to install first.
+#
+# This lives in the repository rather than only in CI on purpose: a local
+# Windows build must produce the same binary that is released.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
