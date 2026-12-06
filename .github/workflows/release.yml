@@ -112,6 +112,18 @@ jobs:
             throw "Cargo.toml is still $manifest but the last build was already $prev; bump the version so a download can be identified"
           }
 
+      # A published binary is what a user downloads, so the checks run here too.
+      # Measured 2026-12-15: commit 850df19 failed `cargo fmt --check` in the
+      # build job and this job published it anyway, because publishing only
+      # depended on the tests. The formatting difference is real on Windows —
+      # rustfmt breaks long chains differently there — so the check belongs
+      # where the publishing decision is made.
+      - name: Format check
+        run: cargo fmt --check
+
+      - name: Clippy (warnings are errors)
+        run: cargo clippy --all-targets -- -D warnings
+
       # A published binary is what a user downloads, so the tests run here too.
       # Measured 2026-12-11: the build job failed on a Windows-only test while
       # this job published the executable anyway, because it never ran them.
