@@ -140,6 +140,18 @@ jobs:
           generate_release_notes: true
           draft: false
 
+      # The tag on this release must point at the commit that was built.
+      # Measured 2026-12-12: the release page showed the commit of the *first*
+      # rolling build, because `action-gh-release` updates the release and its
+      # asset but never moves an existing tag.
+      - name: Move the rolling tag to this commit
+        if: github.ref_type == 'branch'
+        shell: bash
+        run: |
+          git tag -f latest "${{ github.sha }}"
+          git push --force origin refs/tags/latest
+          echo "refs/tags/latest -> ${{ github.sha }}"
+
       - name: Publish rolling latest build
         if: github.ref_type == 'branch'
         uses: softprops/action-gh-release@v2

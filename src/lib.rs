@@ -27,6 +27,7 @@ pub mod overlay_ui;
 pub mod panels;
 pub mod panels_ui;
 pub mod parser;
+pub mod placement;
 pub mod prices;
 pub mod query;
 pub mod ratelimit;

@@ -293,6 +293,16 @@ pub struct Selection {
     pub rarity: Option<Rarity>,
     /// Lines that produced no stat id and therefore cannot be searched.
     pub unmatched: Vec<String>,
+    /// Lines that *did* resolve to a stat id but print no number, so there is
+    /// no range to filter on (allocations, keystones, a rune that grants a
+    /// benefit instead of a value).
+    ///
+    /// Kept apart from `unmatched` because the two are different failures. A
+    /// live item showed `Idols socketed in this item gain the benefits of their
+    /// Bonded modifiers` reported as "unmatched" while its stat id had been
+    /// found all along: the lookup worked, there was simply nothing to filter.
+    /// Counting it as unmatched made every item look like it had a parser gap.
+    pub no_value: Vec<String>,
     pub spec: Spec,
 }
 
@@ -353,6 +363,7 @@ impl Selection {
         let _ = class_of(&item.base); // keeps the mapping the single source
         let mut rows = Vec::new();
         let mut unmatched = Vec::new();
+        let mut no_value = Vec::new();
 
         for m in &item.mods {
             let Some(hit) = &m.hit else {
@@ -362,10 +373,9 @@ impl Selection {
             let nums = &hit.values;
             if nums.is_empty() {
                 // Constant mods (allocations, keystones) carry no number to
-                // filter on. They are real stats but not ranges; Phase 3 sends
-                // them as a presence filter or not at all. Recorded as
-                // unmatched so the count stays honest.
-                unmatched.push(format!("{} (no value)", m.text));
+                // filter on. They are real stats but not ranges, so they are
+                // recorded apart from the unresolved lines: the lookup worked.
+                no_value.push(m.text.clone());
                 continue;
             }
 
@@ -421,6 +431,7 @@ impl Selection {
             },
             rarity: Some(item.rarity),
             unmatched,
+            no_value,
             spec: spec.clone(),
         }
     }
@@ -473,8 +484,18 @@ impl Selection {
     }
 
     /// Number of stat lines that resolved, for the footer (§9).
+    ///
+    /// A line whose stat id was found but which prints no number counts as
+    /// resolved: the lookup is the thing being measured here, and calling it
+    /// unresolved made a rune line look like a parser gap.
     pub fn matched_and_total(&self) -> (usize, usize) {
-        (self.rows.len(), self.rows.len() + self.unmatched.len())
+        let resolved = self.rows.len() + self.no_value.len();
+        (resolved, resolved + self.unmatched.len())
+    }
+
+    /// Lines that resolved to a stat but carry no number to filter on.
+    pub fn no_value(&self) -> &[String] {
+        &self.no_value
     }
 }
 
@@ -618,6 +639,7 @@ mod tests {
             name: None,
             rarity: Some(Rarity::Rare),
             unmatched: vec![],
+            no_value: vec![],
             spec: spec(),
         };
         sel.apply_ratio(0, 90);
@@ -687,6 +709,7 @@ mod tests {
             name: None,
             rarity: Some(Rarity::Rare),
             unmatched: vec![],
+            no_value: vec![],
             spec: spec(),
         };
         assert_eq!(sel.invalid_bands(), 1);

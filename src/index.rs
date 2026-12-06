@@ -95,9 +95,11 @@ impl Index {
         let values = extract_numbers(line);
         let candidates = normalize::line_candidates(line);
 
-        // Pass 1: the line as printed. Pass 2: `reduced` swapped for
-        // `increased`. Pass 3: singular form of the final word. Every pass
-        // still respects the local-before-global rule.
+        // Order: the line as printed, then its singular final word, then the
+        // same two with `reduced` swapped for `increased`, and only then the
+        // word-by-word singular forms. The last pass is a last resort because
+        // every extra form is another chance to match the wrong template; a
+        // live rune line needed it (see `normalize::singular_any_word`).
         for (pass, cand) in candidates.iter().enumerate() {
             let singular = pass > 0;
             if let Some(hit) = self.attempt(
@@ -123,6 +125,39 @@ impl Index {
                     local_first,
                     true,
                     singular,
+                ) {
+                    return Some(hit);
+                }
+            }
+        }
+        for cand in candidates.iter() {
+            for reworded in normalize::singular_any_word(cand) {
+                if let Some(hit) = self.attempt(
+                    &reworded,
+                    line,
+                    &values,
+                    preference,
+                    local_first,
+                    false,
+                    true,
+                ) {
+                    return Some(hit);
+                }
+            }
+        }
+        for cand in candidates.iter() {
+            let Some(swapped) = normalize::swap_reduced(cand) else {
+                continue;
+            };
+            for reworded in normalize::singular_any_word(&swapped) {
+                if let Some(hit) = self.attempt(
+                    &reworded,
+                    line,
+                    &values,
+                    preference,
+                    local_first,
+                    true,
+                    true,
                 ) {
                     return Some(hit);
                 }
@@ -236,4 +271,45 @@ pub fn extract_numbers(line: &str) -> Vec<f64> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The live rune line that started this: stats.json carries
+    /// `# metre to Dodge Roll distance` (`rune.stat_258119672`), and the
+    /// clipboard prints `+0.3 metres ...`. Only the word-by-word singular pass
+    /// finds it, because the plural is not the last word.
+    #[test]
+    fn a_plural_in_the_middle_of_a_rune_line_still_resolves() {
+        let body = std::fs::read_to_string("tests/corpus/stats-full.json").unwrap();
+        let ix = Index::build(&Root::parse(&body).unwrap());
+        let hit = ix
+            .lookup(
+                "+0.3 metres to Dodge Roll distance",
+                crate::parser::ModSource::Rune.preference(),
+                false,
+            )
+            .expect("the rune line must resolve");
+        assert_eq!(hit.stat_id, "rune.stat_258119672");
+        assert_eq!(hit.values, vec![0.3]);
+        assert!(hit.singular, "the match needed a singular form");
+    }
+
+    /// The last resort must stay a last resort: a line that already matches as
+    /// printed must not be run through the word-by-word pass.
+    #[test]
+    fn an_exact_line_is_not_reworded() {
+        let body = std::fs::read_to_string("tests/corpus/stats-full.json").unwrap();
+        let ix = Index::build(&Root::parse(&body).unwrap());
+        let hit = ix
+            .lookup(
+                "+41% to Fire Resistance",
+                crate::parser::ModSource::Explicit.preference(),
+                false,
+            )
+            .expect("a plain line must resolve");
+        assert!(!hit.singular, "no rewording was needed: {hit:?}");
+    }
 }

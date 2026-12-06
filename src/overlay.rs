@@ -16,6 +16,32 @@ use crate::prices::{Client, Outcome};
 use crate::query::{Selection, Spec};
 use std::time::{Duration, Instant};
 
+/// How the panel was closed. Logged, because "the panel closed" and "the user
+/// pressed Escape" are different facts and the second one is the only evidence
+/// that the escape key reaches the panel at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloseReason {
+    /// The Close button inside the panel.
+    Button,
+    /// The Escape key.
+    Escape,
+    /// The hotkey was pressed while the panel was open (it toggles).
+    Hotkey,
+    /// The panel went away without a user action, e.g. a failed capture.
+    Other,
+}
+
+impl CloseReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CloseReason::Button => "Close button",
+            CloseReason::Escape => "Escape key",
+            CloseReason::Hotkey => "hotkey",
+            CloseReason::Other => "other",
+        }
+    }
+}
+
 /// Everything the panel shows.
 pub struct Overlay {
     pub open: bool,
@@ -33,6 +59,19 @@ pub struct Overlay {
     pub open_ms: Option<u128>,
     /// Where the panel was asked to appear, in screen pixels.
     pub at: Option<(f32, f32)>,
+    /// The panel's size in points, so the placement code can decide whether a
+    /// position fits on a monitor.
+    pub size: (f32, f32),
+    /// Points per physical pixel, as egui reports it. Window positions from egui
+    /// are in points; monitor work areas from Win32 are in physical pixels, so
+    /// one of them has to be converted before they can be compared. Defaults to
+    /// 1.0 until the first frame reports the real value.
+    pub scale: f32,
+    /// Where the panel actually is after the user dragged it, if it moved.
+    /// Written back to `state.toml` when the panel closes.
+    pub moved_to: Option<(f32, f32)>,
+    /// The reason for the last close, for the log.
+    pub last_close: Option<CloseReason>,
     /// Set when the last capture produced no item at all.
     pub capture_error: Option<String>,
     /// Bumped on every edit; the caller asks for a count when it changes.
@@ -56,6 +95,10 @@ impl Overlay {
             hotkey_label: cfg.hotkey_label(),
             open_ms: None,
             at: None,
+            size: (cfg.overlay_width as f32, cfg.overlay_height as f32),
+            scale: 1.0,
+            moved_to: None,
+            last_close: None,
             capture_error: None,
             dirty: false,
             front_done: false,
@@ -97,6 +140,8 @@ impl Overlay {
         self.ask_failed = false;
         self.open = true;
         self.at = at;
+        self.moved_to = None;
+        self.last_close = None;
         self.opened_at = Some(began);
         self.open_ms = None;
         // The first count is asked for as soon as the panel is up, not before:
@@ -114,12 +159,27 @@ impl Overlay {
     }
 
     pub fn close(&mut self) {
+        self.close_because(CloseReason::Other);
+    }
+
+    /// Closes the panel and records why, so the log can name the path.
+    pub fn close_because(&mut self, reason: CloseReason) {
         self.open = false;
         self.front_done = false;
         self.selection = None;
         self.boxes.clear();
         self.pseudo_boxes.clear();
         self.opened_at = None;
+        self.last_close = Some(reason);
+    }
+
+    /// The position to remember: where the panel ended up, if the user moved it.
+    ///
+    /// Only a real drag counts. Without one this is `None` and the settings file
+    /// keeps whatever it had, so a default position is never written down as if
+    /// the user had chosen it.
+    pub fn final_position(&self) -> Option<(f32, f32)> {
+        self.moved_to
     }
 
     /// Writes the boxes into the selection. Any edit schedules a new count.
@@ -552,5 +612,80 @@ mod tests {
         o.capture_error = Some("no item under the cursor".into());
         assert_eq!(o.footer(), "no item under the cursor");
         assert_eq!(o.result_line(), "no item under the cursor");
+    }
+
+    /// The measured bug: the panel opened once and then stopped appearing.
+    /// The state has to be fully reusable, because a stale `open_ms` or a
+    /// leftover selection would either hide the second open or show the first
+    /// item's numbers against the second item's mods.
+    #[test]
+    fn a_closed_panel_can_open_again_on_a_different_item() {
+        let mut o = Overlay::new(&Config::default());
+        let first = selection();
+        o.open_with(first.clone(), Some((100.0, 100.0)), Instant::now());
+        assert!(o.open);
+        assert!(o.boxes.len() == first.rows.len());
+
+        o.close_because(CloseReason::Escape);
+        assert!(!o.open, "the panel must be closed");
+        assert_eq!(o.last_close, Some(CloseReason::Escape));
+        assert!(o.boxes.is_empty(), "the old item's boxes are still there");
+        assert!(o.selection.is_none(), "the old item is still selected");
+
+        let mut second = selection();
+        second.base = "Lapis Amulet".into();
+        second.rows.truncate(1);
+        o.open_with(second, Some((300.0, 200.0)), Instant::now());
+
+        assert!(o.open, "the second open was refused");
+        assert_eq!(
+            o.selection.as_ref().map(|s| s.base.as_str()),
+            Some("Lapis Amulet"),
+            "the panel is still showing the first item"
+        );
+        assert_eq!(o.boxes.len(), 1, "the boxes belong to the first item");
+        assert_eq!(o.at, Some((300.0, 200.0)), "the position was not updated");
+    }
+
+    /// Every close path has to name itself, or the log cannot say which one the
+    /// user actually used. Measured 2026-12-12: the panel stopped reopening and
+    /// there was no way to tell whether Escape or the Close button had been
+    /// pressed.
+    #[test]
+    fn every_close_names_its_reason() {
+        for reason in [
+            CloseReason::Button,
+            CloseReason::Escape,
+            CloseReason::Hotkey,
+            CloseReason::Other,
+        ] {
+            let mut o = Overlay::new(&Config::default());
+            o.open_with(selection(), Some((0.0, 0.0)), Instant::now());
+            o.close_because(reason);
+            assert_eq!(o.last_close, Some(reason));
+            assert!(!o.last_close.unwrap().as_str().is_empty());
+        }
+    }
+
+    /// A panel that was never moved must not claim a position: writing the
+    /// default down as if the user had chosen it would freeze the default, and
+    /// a later change to the default would never take effect.
+    #[test]
+    fn an_unmoved_panel_has_no_position_to_save() {
+        let mut o = Overlay::new(&Config::default());
+        o.open_with(selection(), Some((100.0, 100.0)), Instant::now());
+        assert_eq!(o.final_position(), None);
+        o.close_because(CloseReason::Hotkey);
+        assert_eq!(o.final_position(), None);
+    }
+
+    #[test]
+    fn a_dragged_panel_remembers_where_it_ended_up() {
+        let mut o = Overlay::new(&Config::default());
+        o.open_with(selection(), Some((100.0, 100.0)), Instant::now());
+        o.moved_to = Some((640.0, 480.0));
+        assert_eq!(o.final_position(), Some((640.0, 480.0)));
+        o.close_because(CloseReason::Button);
+        assert_eq!(o.final_position(), Some((640.0, 480.0)));
     }
 }

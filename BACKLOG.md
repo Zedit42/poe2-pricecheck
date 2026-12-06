@@ -304,3 +304,73 @@ line. Only the count is logged.
 **What closes it.** Log the text of each unmatched line, then compare against
 the corpus. No line should be unexplained; `docs/api-verification.md` lists the
 shapes that are known to be hard.
+
+### Open: the panel's placement mistakes are worth catching twice
+
+**What.** `placement::open_at` clamps a remembered position onto a monitor. What
+it does not do: keep a position per monitor layout, or detect that the layout
+changed while the panel was closed. A user who rearranges displays between
+launches gets the default, which is at least visible.
+
+**Not urgent.** The visible failure is gone (the panel is always fully on
+screen). This is about the position being the *right* one, not an on-screen one.
+
+### Open: `refs/tags/latest` used to point at the first rolling build
+
+**What.** Measured 2026-12-12: the rolling prerelease page showed commit
+`183727a` and a build time from the previous day, while the asset beside it was
+from fourteen hours later. `action-gh-release` updates the release object and
+its asset but does **not** move a tag that already exists, so the tag stayed on
+the first rolling build forever.
+
+**Fixed.** The workflow now force-moves `refs/tags/latest` to `${{ github.sha }}`
+before publishing. Nothing verifies it on the next run; if the force push starts
+failing the release page will silently go stale again.
+
+### Decided against: `WS_EX_TRANSPARENT`
+
+**What.** Click-through would let clicks pass to the game under the panel.
+
+**Why not.** The panel is full of checkboxes, text boxes and buttons. A
+click-through panel cannot be used at all. Recorded here so it stops being
+proposed: the panel has to take clicks, and the game does not need them while a
+price check is open.
+
+### Open: Phase 5 comparison numbers
+
+Everything below is unmeasured on Windows and cannot be measured from here:
+
+* idle RAM (Task Manager default column; `PrivateMemorySize64` in scripts)
+* idle CPU
+* hotkey to first frame, `overlay visible after N ms (hotkey to first frame)`
+* cold start to tray icon
+
+Measured so far, on macOS, and **not** Phase 5 numbers:
+
+* parse + selection over the nine corpus items: mean 0.26 ms, worst 0.36 ms
+* index build once per launch: 34 ms
+* cold start with `--demo`, five release runs: 69/73/79/76/75 ms
+
+### Backlog: features, all off by default
+
+Every one of these is a module that does nothing while it is off: no thread, no
+download, no window. The single hotkey becomes context-sensitive — a waystone
+gives map warnings, an item gives a price check, a currency gives an exchange
+rate.
+
+* **Dangerous map mods.** Copy a waystone, show reflect / no leech / no regen /
+  extra damage in colour. No network, the current parser is enough. Highest
+  value of the list.
+* **Roll quality.** Each mod's position inside its tier range as a percentage,
+  colour-coded bar. The data is already there.
+* **Stash search regex.** Build a regex from the ticked mods and copy it. Fully
+  local.
+* **Item comparison.** The equipped item beside the captured one.
+* **Currency exchange rates.** The trade site's exchange endpoint.
+* **Price history.** poe.ninja PoE2 economy, cached daily.
+* **Trade whisper helper.** Clicking a listing copies the purchase message to
+  the clipboard. It never types into the game.
+* **Vendor value.** "Is this worth picking up", from a local table.
+
+**Refused by rule, not by effort.** Anything that sends a key or text into the
+game: hideout macros, auto-reply, automatic responses. One key, one action.

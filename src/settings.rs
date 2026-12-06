@@ -11,11 +11,18 @@ use std::path::{Path, PathBuf};
 pub struct Settings {
     /// Show the "press . with an item under the cursor" panel on launch.
     pub show_tip: bool,
+    /// Where the price panel was last dragged, in the same units the window
+    /// position uses. `None` until the user moves it, which is what makes the
+    /// default position a default rather than a stored value.
+    pub panel_at: Option<(f32, f32)>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { show_tip: true }
+        Settings {
+            show_tip: true,
+            panel_at: None,
+        }
     }
 }
 
@@ -30,17 +37,36 @@ impl Settings {
             {
                 s.show_tip = v;
             }
+            let x = doc
+                .get("ui")
+                .and_then(|u| u.get("panel_x"))
+                .and_then(|v| v.as_float().or_else(|| v.as_integer().map(|i| i as f64)));
+            let y = doc
+                .get("ui")
+                .and_then(|u| u.get("panel_y"))
+                .and_then(|v| v.as_float().or_else(|| v.as_integer().map(|i| i as f64)));
+            if let (Some(x), Some(y)) = (x, y) {
+                // A position that is not a number is not a position. NaN would
+                // poison every comparison downstream.
+                if x.is_finite() && y.is_finite() {
+                    s.panel_at = Some((x as f32, y as f32));
+                }
+            }
         }
         s
     }
 
     pub fn to_toml(&self) -> String {
-        format!(
+        let mut out = format!(
             "# Written by poe2-pricecheck. Safe to delete: defaults come back.\n\
              [ui]\n\
              show_tip = {}\n",
             self.show_tip
-        )
+        );
+        if let Some((x, y)) = self.panel_at {
+            out.push_str(&format!("panel_x = {x:.0}\npanel_y = {y:.0}\n"));
+        }
+        out
     }
 }
 
@@ -88,10 +114,56 @@ mod tests {
 
     #[test]
     fn round_trip() {
-        let s = Settings { show_tip: false };
+        let s = Settings {
+            show_tip: false,
+            panel_at: None,
+        };
         assert_eq!(Settings::parse(&s.to_toml()), s);
-        let s = Settings { show_tip: true };
+        let s = Settings {
+            show_tip: true,
+            panel_at: Some((640.0, 480.0)),
+        };
         assert_eq!(Settings::parse(&s.to_toml()), s);
+        // A negative position is a real position: the left monitor.
+        let s = Settings {
+            show_tip: true,
+            panel_at: Some((-1500.0, 200.0)),
+        };
+        assert_eq!(Settings::parse(&s.to_toml()), s);
+    }
+
+    /// A missing or broken coordinate must not invent one: the default position
+    /// is chosen by `placement`, not by the settings file.
+    #[test]
+    fn half_a_position_is_no_position() {
+        let s = Settings::parse("[ui]\nshow_tip = true\npanel_x = 100\n");
+        assert_eq!(s.panel_at, None);
+        let s = Settings::parse("[ui]\npanel_x = 100\npanel_y = 200\n");
+        assert_eq!(s.panel_at, Some((100.0, 200.0)));
+        let s = Settings::parse("[ui]\npanel_x = \"left\"\npanel_y = 200\n");
+        assert_eq!(s.panel_at, None);
+    }
+
+    /// The file is written from the whole struct, so a save must not lose an
+    /// unrelated preference: setting the panel position used to overwrite
+    /// `show_tip` with a hard-coded value.
+    #[test]
+    fn saving_one_preference_keeps_the_other() {
+        let mut p = std::env::temp_dir();
+        p.push(format!("poe2pc-state-both-{}.toml", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        let first = Settings {
+            show_tip: false,
+            panel_at: None,
+        };
+        save_to(&p, &first).unwrap();
+        let mut again = load_from(&p);
+        again.panel_at = Some((300.0, 400.0));
+        save_to(&p, &again).unwrap();
+        let back = load_from(&p);
+        assert!(!back.show_tip, "show_tip was lost");
+        assert_eq!(back.panel_at, Some((300.0, 400.0)));
+        let _ = std::fs::remove_file(&p);
     }
 
     #[test]
@@ -114,7 +186,14 @@ mod tests {
         let mut p = std::env::temp_dir();
         p.push(format!("poe2pc-state-{}.toml", std::process::id()));
         let _ = std::fs::remove_file(&p);
-        save_to(&p, &Settings { show_tip: false }).unwrap();
+        save_to(
+            &p,
+            &Settings {
+                show_tip: false,
+                panel_at: None,
+            },
+        )
+        .unwrap();
         assert!(!load_from(&p).show_tip);
         let _ = std::fs::remove_file(&p);
     }

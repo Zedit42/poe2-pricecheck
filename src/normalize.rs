@@ -159,30 +159,73 @@ pub fn variants(line: &str) -> Vec<String> {
     v
 }
 
-/// A crude singular form of the final word: `Charm Slots` -> `Charm Slot`,
-/// `Resistances` -> `Resistance`, `Properties` -> `Property`.
+/// A crude singular form of one word: `Slots` -> `Slot`, `Resistances` ->
+/// `Resistance`, `Properties` -> `Property`.
 ///
 /// Measured need: the corpus line `Has 2(1-3) Charm Slots` has no template of
 /// its own; stats.json only carries `Has # Charm Slot`. The clipboard
 /// pluralizes the noun when the value is above one, the template does not.
 /// Rules are deliberately conservative; anything else is returned unchanged.
-pub fn singular_last_word(s: &str) -> Option<String> {
-    let trimmed = s.trim_end();
-    let split = trimmed.rfind([' ', '\n']).map(|i| i + 1).unwrap_or(0);
-    let (head, word) = trimmed.split_at(split);
+pub fn singular_word(word: &str) -> Option<String> {
     if word.len() < 4 || !word.chars().all(|c| c.is_ascii_alphabetic()) {
         return None;
     }
     if let Some(stem) = word.strip_suffix("ies") {
-        return Some(format!("{head}{stem}y"));
+        return Some(format!("{stem}y"));
     }
     if word.ends_with("ss") || word.ends_with("us") || word.ends_with("is") {
         return None;
     }
     if let Some(stem) = word.strip_suffix('s') {
-        return Some(format!("{head}{stem}"));
+        return Some(stem.to_string());
     }
     None
+}
+
+/// A crude singular form of the final word.
+pub fn singular_last_word(s: &str) -> Option<String> {
+    let trimmed = s.trim_end();
+    let split = trimmed.rfind([' ', '\n']).map(|i| i + 1).unwrap_or(0);
+    let (head, word) = trimmed.split_at(split);
+    singular_word(word).map(|w| format!("{head}{w}"))
+}
+
+/// Every one-word singular form of a line, one substitution at a time.
+///
+/// This is the last resort before a line is declared unresolved, and it exists
+/// because the plural is not always the final word. Measured 2026-12-12 from a
+/// live item: the rune line `+0.3 metres to Dodge Roll distance` has no
+/// template, while stats.json carries `# metre to Dodge Roll distance`
+/// (`rune.stat_258119672`). `singular_last_word` only looks at `distance`, so
+/// the line stayed unmatched until the middle of the sentence was tried too.
+///
+/// Deliberately narrow: one word changes per candidate, nothing is reordered,
+/// and the caller only uses these after every other pass has failed, because
+/// each extra form is another chance to match the wrong template.
+pub fn singular_any_word(s: &str) -> Vec<String> {
+    let chars: Vec<char> = s.chars().collect();
+    let mut out = Vec::new();
+    let mut start: Option<usize> = None;
+    for i in 0..=chars.len() {
+        let is_word = i < chars.len() && chars[i].is_ascii_alphabetic();
+        match (is_word, start) {
+            (true, None) => start = Some(i),
+            (false, Some(st)) => {
+                let word: String = chars[st..i].iter().collect();
+                if let Some(sg) = singular_word(&word) {
+                    let mut t: String = chars[..st].iter().collect();
+                    t.push_str(&sg);
+                    t.extend(chars[i..].iter());
+                    if !out.contains(&t) {
+                        out.push(t);
+                    }
+                }
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 fn push_unique(out: &mut Vec<String>, s: &str) {

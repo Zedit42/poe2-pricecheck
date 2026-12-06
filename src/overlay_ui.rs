@@ -31,6 +31,10 @@ pub fn panel_frame() -> egui::Frame {
 }
 
 /// Draws the panel if it is open.
+///
+/// The position is no longer "next to the cursor": measured 2026-12-12, the
+/// panel opened half off a second monitor that way. `o.at` now holds a position
+/// chosen by `placement`, which keeps it on a monitor, and a drag updates it.
 pub fn draw(ctx: &egui::Context, o: &mut Overlay, client: &Client, ui_scale: f32) {
     if !o.open {
         return;
@@ -40,7 +44,12 @@ pub fn draw(ctx: &egui::Context, o: &mut Overlay, client: &Client, ui_scale: f32
     };
 
     let mut keep_open = true;
-    let size = egui::vec2(520.0 * ui_scale, 620.0 * ui_scale);
+    let mut reason = crate::overlay::CloseReason::Other;
+    // Kept so the caller can convert window points to the physical pixels the
+    // monitor query returns. Off by the scale factor, a "fits on screen" test
+    // passes when the panel is actually half off it.
+    o.scale = ui_scale.max(0.1);
+    let size = egui::vec2(o.size.0 * ui_scale, o.size.1 * ui_scale);
     let builder = egui::ViewportBuilder::default()
         .with_title("poe2-pricecheck")
         .with_inner_size(size)
@@ -62,7 +71,10 @@ pub fn draw(ctx: &egui::Context, o: &mut Overlay, client: &Client, ui_scale: f32
             egui::CentralPanel::default()
                 .frame(panel_frame())
                 .show(ctx, |ui| {
-                    body(ui, o, client, ui_scale);
+                    if body(ui, o, client, ui_scale) {
+                        reason = crate::overlay::CloseReason::Button;
+                        keep_open = false;
+                    }
                 });
 
             let first = ctx.input(|i| i.time) > 0.0;
@@ -70,26 +82,43 @@ pub fn draw(ctx: &egui::Context, o: &mut Overlay, client: &Client, ui_scale: f32
                 o.note_first_frame();
             }
 
+            // Where the window is. Written back on close, and used to follow a
+            // drag: the window manager moves the window, egui only reports it.
+            if let Some(rect) = ctx.input(|i| i.viewport().outer_rect) {
+                let p = (rect.min.x, rect.min.y);
+                if crate::placement::moved_enough((at.0, at.1), p) {
+                    o.moved_to = Some(p);
+                }
+            }
+
             // ESC closes. The panel never takes keyboard focus from the game
             // until the user clicks inside it, so ESC only arrives once the
             // panel is focused; the close button is always available.
             if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                reason = crate::overlay::CloseReason::Escape;
+                keep_open = false;
+            }
+            // The window manager's own close (Alt+F4) takes the same path.
+            if ctx.input(|i| i.viewport().close_requested()) {
+                reason = crate::overlay::CloseReason::Other;
                 keep_open = false;
             }
         },
     );
 
     if !keep_open {
-        o.close();
+        o.close_because(reason);
     }
 }
 
-fn body(ui: &mut egui::Ui, o: &mut Overlay, client: &Client, scale: f32) {
+/// Draws the body. Returns whether the Close button was pressed.
+fn body(ui: &mut egui::Ui, o: &mut Overlay, client: &Client, scale: f32) -> bool {
+    let mut close = false;
     ui.horizontal(|ui| {
         ui.heading("Price check");
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui.button("Close").clicked() {
-                o.close();
+                close = true;
             }
             if let Some(ms) = o.open_ms {
                 let text = format!("opened in {ms} ms");
@@ -104,7 +133,7 @@ fn body(ui: &mut egui::Ui, o: &mut Overlay, client: &Client, scale: f32) {
 
     if o.selection.is_none() {
         ui.label(egui::RichText::new(o.footer()).weak());
-        return;
+        return close;
     }
 
     {
@@ -198,7 +227,7 @@ fn body(ui: &mut egui::Ui, o: &mut Overlay, client: &Client, scale: f32) {
             o.reset();
         }
         if ui.button("Close").clicked() {
-            o.close();
+            close = true;
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if let Some(r) = &o.result {
@@ -206,6 +235,7 @@ fn body(ui: &mut egui::Ui, o: &mut Overlay, client: &Client, scale: f32) {
             }
         });
     });
+    close
 }
 
 /// One mod line: checkbox, label, min/max, ratio buttons.
@@ -356,7 +386,8 @@ mod headless {
             base: "Ruby Ring".into(),
             name: None,
             rarity: Some(crate::parser::Rarity::Rare),
-            unmatched: vec!["Iron Grip (no value)".into()],
+            unmatched: vec!["a line the parser could not name".into()],
+            no_value: vec!["Iron Grip".into()],
             spec: Spec::default(),
         };
         let _ = &mut sel;

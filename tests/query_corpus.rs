@@ -54,6 +54,7 @@ fn every_mod_line_becomes_a_row_or_a_named_exclusion() {
     let mut total_lines = 0;
     let mut total_rows = 0;
     let mut total_dropped = 0;
+    let mut total_no_value = 0;
 
     for (name, _) in SAMPLES {
         let it = item(&sample(name), &ix);
@@ -61,17 +62,21 @@ fn every_mod_line_becomes_a_row_or_a_named_exclusion() {
         total_lines += it.mods.len();
         total_rows += sel.rows.len();
         total_dropped += sel.unmatched.len();
+        total_no_value += sel.no_value().len();
     }
 
-    // 62 mod lines measured in Phase 1. Mods without a number (allocations,
-    // keystones) cannot carry a range and are reported, not silently dropped.
+    // 62 mod lines measured in Phase 1. Every line ends up in exactly one of
+    // three buckets, and the split is the point: a filter row, a stat that was
+    // found but prints no number, or a line the parser could not name. The
+    // middle bucket used to be folded into the last one, which made a rune line
+    // look like a parser gap (measured 2026-12-12 on a live item).
     assert_eq!(
         total_lines, 62,
         "mod line count drifted from the Phase 1 measurement"
     );
-    assert_eq!(total_lines, total_rows + total_dropped);
+    assert_eq!(total_lines, total_rows + total_dropped + total_no_value);
     println!(
-        "QUERY CORPUS: {total_lines} mod lines -> {total_rows} filter rows, {total_dropped} reported as not filterable"
+        "QUERY CORPUS: {total_lines} mod lines -> {total_rows} filter rows, {total_no_value} resolved without a number, {total_dropped} unresolved"
     );
 }
 

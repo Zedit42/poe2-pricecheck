@@ -140,13 +140,26 @@ pub struct Ui {
     demo_open: bool,
     /// When the event loop came up, for the frame log.
     opened_at: Instant,
+    /// The settings as they were read at launch. Kept so a save writes the
+    /// whole file: writing a fresh `Settings` would reset every preference the
+    /// user had already answered, which is what made a saved `show_tip = false`
+    /// disappear. Measured 2026-12-10: the file was written with
+    /// `show_tip: false` hard-coded and no panel position at all.
+    settings: crate::settings::Settings,
+    /// Guards against writing the settings file on every frame of a drag.
+    saved_panel_at: Option<(f32, f32)>,
+    /// The last "no frame" line, so the reason is logged when it changes and
+    /// not on every wake-up.
+    last_skip: Option<String>,
 }
 
 impl Ui {
     /// Must be called on the thread that will run the message loop, otherwise
     /// the global hotkey and the tray icon never receive events.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         cfg: &Config,
+        settings: &crate::settings::Settings,
         tip_visible: bool,
         tray_visible: bool,
         index: crate::worker::SharedIndex,
@@ -156,6 +169,15 @@ impl Ui {
         let (tx, rx) = channel();
         let (action_tx, action_rx) = channel();
         let signals = crate::tray::new_signals();
+
+        // The wake callback goes in before the tray exists. Measured by reading
+        // the crate: `Tray::install` starts the menu listener thread, so a click
+        // in the window between "listener running" and "wake installed" would
+        // set a flag that nobody ever reads. Installing first closes the gap.
+        {
+            let ctx = ctx.clone();
+            signals.set_wake(move || ctx.request_repaint());
+        }
 
         let tray = if tray_visible {
             match Tray::install(signals.clone(), &cfg.hotkey_label()) {
@@ -197,14 +219,6 @@ impl Ui {
         // with the window's context, so an answer repaints the panel instead of
         // waiting for the next unrelated frame.
         let prices = PriceClient::spawn(cfg, ctx.clone());
-
-        // The tray asks for a frame when it is clicked. With no window on
-        // screen this is the only thing that could otherwise be missed: the
-        // flags would be set and nothing would ever read them.
-        {
-            let ctx = ctx.clone();
-            signals.set_wake(move || ctx.request_repaint());
-        }
 
         // One thread blocks on the hotkey channel and asks for a frame. This
         // is what makes the open budget reachable: nothing is awake between
@@ -261,10 +275,80 @@ impl Ui {
                 demo: None,
                 demo_open: false,
                 opened_at: Instant::now(),
+                settings: settings.clone(),
+                saved_panel_at: settings.panel_at,
+                last_skip: None,
             },
             tx,
             action_rx,
         )
+    }
+
+    /// The settings to write: what was read at launch, with the one field that
+    /// changed applied.
+    fn saved_settings(&self) -> crate::settings::Settings {
+        let mut s = self.settings.clone();
+        s.show_tip = false;
+        s
+    }
+
+    /// The monitors, converted into the units egui reports window positions in.
+    ///
+    /// Win32 answers in physical pixels and egui works in points, so on a
+    /// scaled display the two disagree by the scale factor. Comparing them
+    /// unconverted would call a panel "on screen" while half of it is off it.
+    fn screens_in_points(&self) -> Vec<crate::placement::Screen> {
+        let k = if self.overlay.scale > 0.0 {
+            self.overlay.scale
+        } else {
+            1.0
+        };
+        crate::placement::monitors()
+            .into_iter()
+            .map(|s| crate::placement::Screen {
+                x: s.x / k,
+                y: s.y / k,
+                w: s.w / k,
+                h: s.h / k,
+            })
+            .collect()
+    }
+
+    /// Writes the panel position if the user moved the panel since the last
+    /// save. Called when the panel closes rather than while it is dragged: the
+    /// position is only final once the mouse is released and the panel is gone.
+    fn save_panel_position(&mut self) {
+        let Some(at) = self.overlay.final_position() else {
+            return;
+        };
+        let rounded = (at.0.round(), at.1.round());
+        if self.saved_panel_at.map(|p| (p.0.round(), p.1.round())) == Some(rounded) {
+            return;
+        }
+        // A position that no monitor can hold is not worth remembering: the
+        // next launch would clamp it back and the user would wonder why the
+        // panel keeps jumping.
+        let screens = self.screens_in_points();
+        if !screens.is_empty()
+            && !screens
+                .iter()
+                .any(|s| s.holds(rounded.0, rounded.1, self.overlay.size))
+        {
+            diag::log(&format!(
+                "panel position not saved: ({:.0}, {:.0}) is not fully on any monitor",
+                rounded.0, rounded.1
+            ));
+            return;
+        }
+        self.settings.panel_at = Some(rounded);
+        self.saved_panel_at = Some(rounded);
+        match crate::settings::save(&self.settings) {
+            Ok(()) => diag::log(&format!(
+                "panel position saved: ({:.0}, {:.0})",
+                rounded.0, rounded.1
+            )),
+            Err(e) => diag::log(&format!("panel position not saved: {e}")),
+        }
     }
 
     /// Takes the flag the listener thread set. Taking it clears it, so one
@@ -297,16 +381,36 @@ impl Ui {
                     } = *cap;
                     self.app.push_capture(summary);
                     self.overlay.capture_error = error;
+                    // The panel opens where it was left, not where the mouse
+                    // is. Measured 2026-12-12: anchored to the cursor it landed
+                    // half off a second monitor.
+                    let size = self.overlay.size;
+                    let screens = self.screens_in_points();
+                    let want = crate::placement::open_at(self.settings.panel_at, size, &screens);
+                    let _ = at;
                     match selection {
-                        Some(sel) => self.overlay.open_with(sel, at, began),
+                        Some(sel) => self.overlay.open_with(sel, Some(want), began),
                         None => {
                             // Nothing was captured: the panel opens anyway and
                             // says why, which is better than a hotkey that
                             // silently does nothing.
                             self.overlay.selection = None;
                             self.overlay.open = true;
-                            self.overlay.at = at;
+                            self.overlay.at = Some(want);
                         }
+                    }
+                    if self.settings.panel_at.is_some() {
+                        diag::log(&format!(
+                            "panel opened at ({:.0}, {:.0}) from the saved position",
+                            want.0, want.1
+                        ));
+                    } else {
+                        diag::log(&format!(
+                            "panel opened at ({:.0}, {:.0}) default position ({} monitor(s))",
+                            want.0,
+                            want.1,
+                            screens.len()
+                        ));
                     }
                 }
                 Msg::Failed(p, detail) => {
@@ -373,7 +477,8 @@ impl Ui {
         }
         if pressed && first && self.app.stage == Stage::Ready && self.overlay.open {
             self.last_press = Some(Instant::now());
-            self.overlay.close();
+            self.overlay
+                .close_because(crate::overlay::CloseReason::Hotkey);
         } else if pressed && first && self.app.stage == Stage::Ready && !self.app.capturing {
             self.last_press = Some(Instant::now());
             self.app.capturing = true;
@@ -382,6 +487,13 @@ impl Ui {
             let cfg = self.cfg.clone();
             let index = self.index.clone();
             let tx = self.tx.clone();
+            // The capture runs on its own thread and finishes long after the
+            // frame that started it. Without this the answer would sit in the
+            // channel until something else asked for a frame, which with no
+            // window on screen can be never: measured 2026-12-12, the panel
+            // opened once and then stopped appearing although the captures were
+            // still logged.
+            let ctx = ctx.clone();
             std::thread::spawn(move || match crate::worker::capture_item(&cfg, &index) {
                 Ok(sel) => {
                     let (matched, total) = sel.matched_and_total();
@@ -406,6 +518,7 @@ impl Ui {
                         error: None,
                         summary,
                     })));
+                    ctx.request_repaint();
                 }
                 Err(e) => {
                     diag::log(&format!("capture failed: {e}"));
@@ -416,8 +529,20 @@ impl Ui {
                         error: Some(e.clone()),
                         summary: format!("capture failed: {e}"),
                     })));
+                    ctx.request_repaint();
                 }
             });
+        }
+
+        // The close reason is logged once per close. Silence here after a panel
+        // disappeared means the panel did not go through `close_because` at all.
+        if let Some(r) = self.overlay.last_close.take() {
+            diag::log(&format!(
+                "panel closed ({}), {:.0} ms after it opened",
+                r.as_str(),
+                self.overlay.open_ms.map(|m| m as f64).unwrap_or(f64::NAN)
+            ));
+            self.save_panel_position();
         }
 
         // Edits need a new count; the price thread does the coalescing.
@@ -462,7 +587,7 @@ impl Ui {
             state: self.app.status_line(),
             hotkey: self.app.hotkey_label.clone(),
             data,
-            last_capture: self.app.recent.first().cloned(),
+            last_capture: self.app.last_capture.clone(),
             log_path: crate::diag::log_path()
                 .map(|p| p.display().to_string())
                 .unwrap_or_else(|| "(no log file)".to_string()),
@@ -497,8 +622,23 @@ impl eframe::App for Ui {
         // price thread), so skipping here cannot lose an update; without it the
         // idle cost was measured at 0.6 to 0.9 % of one core on macOS.
         if !self.should_draw() {
+            // Silent before 2026-12-12, which is why "the panel stopped opening"
+            // took a second Windows run to explain. One line, only when the
+            // answer changes, so an idle process still writes nothing.
+            let why = format!(
+                "no frame: {} frame(s), overlay open={}, panels open={}, quitting={}",
+                self.frames,
+                self.overlay.open,
+                self.panels.any_open(),
+                self.quitting
+            );
+            if self.last_skip.as_deref() != Some(why.as_str()) {
+                diag::log(&why);
+                self.last_skip = Some(why);
+            }
             return;
         }
+        self.last_skip = None;
 
         // Nothing is repainted unless something happened. There is no tick:
         // an idle process with no window on screen has no reason to wake up.
@@ -587,7 +727,7 @@ impl eframe::App for Ui {
             let (save, line) = retire_tip(d, &mut self.panels, self.app.tip.dont_show_again);
             diag::log(&line);
             if save {
-                let s = crate::settings::Settings { show_tip: false };
+                let s = self.saved_settings();
                 match crate::settings::save(&s) {
                     Ok(()) => diag::log("settings saved: show_tip=false"),
                     Err(e) => diag::log(&format!("settings save failed: {e}")),
@@ -596,9 +736,13 @@ impl eframe::App for Ui {
         }
         let status = self.status_snapshot();
         if let Some(d) = panels_ui::draw_status(ctx, &mut self.panels, &status) {
-            let _ = d;
             self.panels.dismiss_status();
-            diag::log("status screen closed");
+            // Naming the path and the survival is the point: the user asked
+            // whether the Close button quits the tool, and the log has to be
+            // able to answer that without a screenshot.
+            diag::log(&format!(
+                "status screen closed ({d:?}): panel only, the tool is still running, quit is in the tray menu"
+            ));
         }
         if let Some(d) = panels_ui::draw_problem(ctx, &self.app, &mut self.panels) {
             match d {
@@ -649,17 +793,24 @@ impl eframe::App for Ui {
 ///
 /// `demo` is the measurement path: a selection to put on screen without a game
 /// or a clipboard. It is `None` for every real launch.
-pub fn run(cfg: Config, tip_visible: bool) -> eframe::Result<()> {
-    run_with(cfg, tip_visible, None, None)
+pub fn run(cfg: Config) -> eframe::Result<()> {
+    let settings = crate::settings::load();
+    run_with(cfg, settings, None, None)
+}
+
+/// Convenience for tests and the CLI: read the settings, then run.
+pub fn run_current(cfg: Config) -> eframe::Result<()> {
+    run(cfg)
 }
 
 pub fn run_with(
     cfg: Config,
-    tip_visible: bool,
+    settings: crate::settings::Settings,
     demo: Option<crate::query::Selection>,
     quit_after: Option<std::time::Duration>,
 ) -> eframe::Result<()> {
     let started = Instant::now();
+    let tip_visible = settings.show_tip;
     let window_cfg = cfg.clone();
 
     // The root viewport is visible but parked off screen, not hidden.
@@ -693,6 +844,7 @@ pub fn run_with(
         ..Default::default()
     };
 
+    let settings_for_ui = settings;
     eframe::run_native(
         "poe2-pricecheck",
         opts,
@@ -740,6 +892,7 @@ pub fn run_with(
 
             let (mut ui, tx, actions) = Ui::new(
                 &window_cfg,
+                &settings_for_ui,
                 tip_visible,
                 true,
                 index.clone(),

@@ -260,6 +260,58 @@ A row whose line did not resolve to a stat id is shown with:
 It is never included in the query. The footer shows `N of M lines matched`, so
 a bad parse is visible instead of silently narrowing the search.
 
+## 9a. Lines that resolve but carry no number
+
+A line whose stat id was found but which prints no number (an allocation, a
+keystone, a rune that grants a benefit rather than a value) is **not**
+unmatched. Measured 2026-12-12 on a live item:
+
+```
+Idols socketed in this item gain the benefits of their Bonded modifiers (rune)
+```
+
+resolved to `rune.stat_726496846` and was reported as unmatched, because the
+count treated "no stat id" and "no number" as one bucket. Every item then
+looked like it had a parser gap.
+
+The model has three buckets now, and every mod line is in exactly one:
+
+| bucket | meaning | shown as |
+|---|---|---|
+| `rows` | resolved, has a number | a filter row with min/max |
+| `no_value` | resolved, no number | a grey line, no controls |
+| `unmatched` | no stat id | a grey line, disabled checkbox, `no stat id` |
+
+`matched_and_total()` counts `rows + no_value` as matched.
+
+## 9b. Where the panel appears
+
+This replaces the earlier "just below and to the right of the cursor" rule.
+
+Measured 2026-12-12: the panel opened next to the cursor and landed half off a
+second monitor. The rule was wrong for the way the tool is used — the same
+corner of the same screen all evening — and a panel that moves with the mouse
+has to be found again on every press.
+
+The rule now, in order:
+
+1. The position the user last dragged the panel to, if it still fits on a
+   monitor.
+2. Otherwise a default in the middle of the primary monitor's work area.
+3. The panel is always fully on one monitor. A remembered position from a
+   display that is gone, or one that no longer fits after a resolution change,
+   is pulled back to the nearest monitor that can hold it.
+4. The position is saved to `state.toml` (`panel_x`, `panel_y`) when the panel
+   closes, and only if the window was actually dragged more than 4 points.
+5. A position that no monitor can hold is not written down at all.
+
+Dragging uses `ViewportCommand::StartDrag`, because the panel has no title bar:
+without it there is nothing to grab.
+
+Two things this does **not** do yet: it does not remember the position per
+monitor layout, and it cannot tell that a monitor was rearranged until the next
+open. Both are BACKLOG items.
+
 ## 10. Reset
 
 One button, `Reset`, returns every row to its default band and default include
@@ -293,10 +345,12 @@ Measured, with the command that produced it:
 | claim | measurement |
 |---|---|
 | 62 mod lines become filter rows | `tests/query_corpus.rs`, run over `tests/corpus/clipboard/` |
-| 58 mod filter rows, 4 lines not filterable | nine corpus items through `poe2-pricecheck query` |
+| 58 mod filter rows, 4 lines resolved without a number | nine corpus items through `poe2-pricecheck query` |
 | 24 pseudo rows | same run |
 | every band is ascending | `tests/query_corpus.rs::every_band_is_ascending` |
 | the midpoint is what the API compares | §5, ten listings fetched from a live search |
+| `+0.3 metres ...` needs a mid-sentence singular | `index::tests::a_plural_in_the_middle_of_a_rune_line_still_resolves`, live item 2026-12-12 |
+| the panel opens fully on one monitor | `placement::tests`, eight cases including the two-monitor layout that produced the bug |
 | `reduced` is negated, the line is not | `rare-crossbows-pandemonium-core.txt` → `-35` from `35% reduced` |
 | reversed tier window does not affect the band | `reversed_window_is_detected_and_normalised` |
 | default selection is sendable | `tests/session.rs` (a pseudo-only selection) |

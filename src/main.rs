@@ -129,7 +129,7 @@ fn start_app(demo: Option<Selection>, quit_after: Option<std::time::Duration>) -
         )),
     }
 
-    if let Err(e) = poe2_pricecheck_lib::gui::run_with(cfg, settings.show_tip, demo, quit_after) {
+    if let Err(e) = poe2_pricecheck_lib::gui::run_with(cfg, settings, demo, quit_after) {
         poe2_pricecheck_lib::diag::log(&format!("window: {e}"));
         eprintln!("could not open the window: {e}");
         std::process::exit(1);

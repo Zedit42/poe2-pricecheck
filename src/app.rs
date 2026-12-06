@@ -59,16 +59,17 @@ pub struct App {
     pub stage: Stage,
     pub tip: Tip,
     pub hotkey_label: String,
-    /// One line per capture. Read by the status screen, which is the only
-    /// place a result is shown now that there is no main window. Kept short and
-    /// newest first.
-    pub recent: Vec<String>,
+    /// The last capture, one line. The status screen shows it and nothing
+    /// else does.
+    ///
+    /// This was a list of the last eight results. Measured 2026-12-12: nothing
+    /// read anything but the first element, so the other seven were cost with
+    /// no screen behind them, and the list was the only reason a "Recent"
+    /// section appeared at all. One field, one reader.
+    pub last_capture: Option<String>,
     pub started: Instant,
     pub capturing: bool,
 }
-
-/// How many capture results are kept on screen.
-pub const RECENT_LIMIT: usize = 8;
 
 impl App {
     pub fn new(cfg: &Config, tip_visible: bool) -> App {
@@ -76,7 +77,7 @@ impl App {
             stage: Stage::Starting,
             tip: Tip::new(tip_visible),
             hotkey_label: cfg.hotkey_label(),
-            recent: Vec::new(),
+            last_capture: None,
             started: Instant::now(),
             capturing: false,
         }
@@ -138,8 +139,7 @@ impl App {
 
     /// A captured item, summarised on one line.
     pub fn push_capture(&mut self, line: String) {
-        self.recent.insert(0, line);
-        self.recent.truncate(RECENT_LIMIT);
+        self.last_capture = Some(line);
     }
 
     /// Short text for the window title.
@@ -213,14 +213,15 @@ mod tests {
         assert_eq!(a.stage, Stage::Ready);
     }
 
+    /// The last capture is replaced, not appended to: there is no history on
+    /// screen any more, and a growing list would be state with no reader.
     #[test]
-    fn recent_captures_are_newest_first_and_capped() {
+    fn only_the_last_capture_is_kept() {
         let mut a = App::new(&cfg(), false);
-        for i in 0..RECENT_LIMIT + 5 {
+        for i in 0..12 {
             a.push_capture(format!("item {i}"));
         }
-        assert_eq!(a.recent.len(), RECENT_LIMIT);
-        assert!(a.recent[0].contains(&format!("item {}", RECENT_LIMIT + 4)));
+        assert_eq!(a.last_capture.as_deref(), Some("item 11"));
     }
 
     #[test]
