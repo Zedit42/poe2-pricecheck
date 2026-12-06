@@ -79,12 +79,26 @@ User-Agent header, which is what GGG asks for.
 - [x] **Phase 2**: global hotkey, clipboard capture and restore
 - [x] **Packaging**: single executable, static C runtime, tray icon, first-run
       screen, published releases
-- [ ] **Phase 3**: trade API search and fetch, rate limit governor
+- [x] **Phase 3**: trade API search and fetch, two rate limit governors. The
+      command line performs a full search and prints prices; the overlay that
+      would call it is Phase 4.
 - [ ] **Phase 4**: overlay window
 - [ ] **Phase 5**: performance measurement against Exiled Exchange 2
 
-Not implemented yet: price results and the overlay. The tool currently
-recognises an item and builds the search filters; it does not show prices.
+**What works today.** Press the hotkey, the item is parsed and the search
+filters are built. On the command line `search` sends them, fetches the first
+page of listings and prints a price summary. There is no window showing the
+result yet: that is Phase 4.
+
+**What has been measured, and where.** Every number in `docs/` comes from a
+request that was actually sent. The two that constrain the query model:
+
+- a request without a base type returns `total: 0`, so `type` is always sent;
+- a stat with two numbers (`Adds X to Y Damage`) is filtered on the midpoint,
+  measured on ten live listings.
+
+Both are recorded with the request that produced them in
+`docs/api-verification.md`.
 
 ## Query model and UI contract
 
@@ -94,7 +108,13 @@ bands, ratio buttons, two-value lines, pseudo rows and reset all live there, so
 the overlay is a view over tested data rather than a place where a range is
 decided. Measured on the corpus (`tests/query_corpus.rs`): 62 mod lines become
 **58 filter rows**, 4 lines are reported as not filterable (constant mods with
-no number), and all 58 bands are ascending.
+no number), and all 58 bands are ascending. The same nine items also produce
+**24 pseudo rows** (total resistance, total life, total attributes).
+
+`docs/ui-spec.md` ends with a section listing what was measured and what was
+not. The ratio buttons, the debounce timing and the reason `--all-rows` returns
+nothing are all unmeasured; the document says so rather than implying
+otherwise.
 
 ---
 
@@ -145,7 +165,13 @@ poe2-pricecheck parse <file>      parse clipboard text and show every mod line
 poe2-pricecheck query <file>      show the filter rows for a parsed item
 poe2-pricecheck capture           capture mode: hotkey, copy, parse, print
 poe2-pricecheck capture --once    one capture, no hotkey
+poe2-pricecheck search <file>     search the trade API and print prices
+poe2-pricecheck search --all-rows tick every mod row before searching
 ```
+
+`search` uses the same defaults as the overlay will: mod rows off, pseudo rows
+on. Ticking every row (`--all-rows`) ANDs all the bands together and usually
+returns nothing, which is why it is not the default.
 
 ## Tests
 

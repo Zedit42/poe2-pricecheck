@@ -258,6 +258,16 @@ mod tests {
         assert_eq!(cfg.league, "Standard");
         assert_eq!(cfg.ttl_hours, 24);
         assert!(cfg.user_agent.contains('/'));
+        // The shipped file must not override the built-in User-Agent with a
+        // placeholder address: a first run copies this file verbatim, so a
+        // `you@example.com` in it would be what every user sends to GGG.
+        assert!(
+            cfg.user_agent
+                .contains("github.com/Zedit42/poe2-pricecheck"),
+            "the example config must leave the built-in User-Agent alone, got {:?}",
+            cfg.user_agent
+        );
+        assert!(!cfg.user_agent.contains("example.com"));
     }
 
     #[test]

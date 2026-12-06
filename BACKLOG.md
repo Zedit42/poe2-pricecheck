@@ -37,6 +37,34 @@ built, because the corpus of nine items does not exercise them.
 several pieces is impossible on one item, so this needs a corpus of several
 items per slot and a decision about what a "total" means for a price check).
 
+### The midpoint measurement covers one stat id
+
+**What.** `docs/ui-spec.md` §5 says a two-value stat is filtered on the
+midpoint. That was measured on `explicit.stat_3032590688` (`Adds # to #
+Physical Damage to Attacks`) only: ten live listings, all with a different
+lower end, a different upper end and the same midpoint. Every two-value stat in
+the corpus is an `Adds X to Y` damage mod, so a second shape could not be
+tested.
+
+**Why not done.** There is nothing else to test against. Guessing a second
+shape into the corpus would prove nothing.
+
+**What closes it.** One item with a different two-value shape (a duration pair,
+a `#-#` range), the same listing-level check, and the result written into §5.
+
+### Why `--all-rows` returns zero is an interpretation, not a measurement
+
+**What.** Six narrow bands ANDed on one crossbow return `total: 0`. The
+explanation in the docs is that each band narrows the search, so ANDing all of
+them is narrower than any real listing. That reasoning was not tested by
+removing rows one at a time.
+
+**Why not done.** It changes no behaviour: the default is pseudo-only, and the
+overlay sends what the user ticks.
+
+**What closes it.** A row-by-row measurement on one item, recorded as a table.
+Until then the document says "interpretation".
+
 ## Parser
 
 ### Currency, waystones, flasks, jewels, gems, quivers, shields, wands
@@ -68,3 +96,34 @@ in the way it will be used.
 
 **What closes it.** One run on Windows with a screenshot of the tray menu and
 the first-run window.
+
+## Rate limiting
+
+### Requests made outside the governor are invisible to it
+
+**What.** During measurement, ad hoc `curl` and `python` requests were sent
+without going through `Session`. The governor cannot see them, so a later
+in-process request can be refused by a block this client caused. Measured
+directly: one such block lasted 509 s.
+
+**Why not done.** Not a code defect: a second program on the same IP has the
+same effect and cannot be seen either. The governor does honour a `429`
+`Retry-After`, which is what recovers from it.
+
+**What closes it.** Nothing in this codebase. Worth knowing before any
+measurement session: use the tool, not a second client.
+
+## Verification
+
+### The release asset is verified by hand
+
+**What.** `v0.2.0` was checked after upload: anonymous download, `PE32+
+executable (GUI) x86-64`, subsystem 2, 4 398 080 bytes, 20 static imports all
+Windows system DLLs, no `VCRUNTIME` / `MSVCP` / `api-ms-win-crt`. That check
+was done by hand with a Python PE reader; nothing in the repository does it.
+
+**Why not done.** It is a one-off per release and the CI cannot inspect its own
+uploaded asset.
+
+**What closes it.** A `verify-release` job that downloads the published asset
+and asserts subsystem, size and import list after upload.

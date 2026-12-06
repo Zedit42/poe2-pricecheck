@@ -105,6 +105,52 @@ pairing.
 Careful: after one search the `...:21600:0` row shows 220 uses. The 21600 second
 bucket counts all trade requests together.
 
+## What the request must carry (measured 2026-12-07)
+
+Three things were found by running the CLI end to end, not by reading the API:
+
+**1. A stat-only query returns nothing.** Without `type`, a perfectly valid
+stat filter answers `200` with `total: 0`. The base type is not optional for a
+useful price check:
+
+```
+{"query":{"status":{"option":"online"},"stats":[{"type":"and","filters":[
+  {"id":"explicit.stat_3032590688","value":{"min":18,"max":18}}]}]}}
+                                                        -> 200, total 0
+
+same query plus "type":"Expert Dualstring Bow"           -> 200, total 36
+```
+
+**2. `sort` is a sibling of `query`, not a field inside it.**
+
+```
+{"query":{"status":...,"sort":{"price":"asc"}}}          -> 400 Invalid query
+{"query":{"status":...},"sort":{"price":"asc"}}          -> 200
+```
+
+**3. A two-value stat is filtered on the midpoint.** Ten listings returned for
+`min=max=18` on `Adds # to # Physical Damage to Attacks` all had a different
+lower end (10-15), a different upper end (21-26) and the same midpoint (18.0).
+See `docs/ui-spec.md` §5. This was measured on one stat id; a second two-value
+shape has not been tested.
+
+## 429 (measured 2026-12-07)
+
+A `429` response carries **no** `X-Rate-Limit-*` headers. It carries only:
+
+```
+retry-after: 509
+```
+
+The body is `{"error":{"code":3,"message":"Rate limit exceeded"}}`. A client
+that only reads the rate limit headers learns nothing from a 429 and will be
+refused again immediately; `Retry-After` must be honoured on its own. Measured
+directly: twelve searches in one burst produced twelve identical 429s before
+this was handled.
+
+The penalty is not a property of the request being refused. A full window
+(`used == max`, `active penalty 0`) needs no sleep; the window drains by itself.
+
 ## Not verified
 
 - The currency exchange endpoint was not tried this round.
@@ -178,6 +224,15 @@ So `rarity` is not a top-level field; it lives under
 (`{"option":"rare"}`), not a plain string. An empty `filters: {}`,
 `{"type_filters":{}}` or `{"type_filters":{"filters":{}}}` all return **200**:
 the filter blocks are optional.
+
+The rarity option is **case insensitive**, measured on 2026-12-07:
+
+```
+{"type":"Linen Belt", rarity option "Rare"}   -> 200, total 101
+{"type":"Linen Belt", rarity option "rare"}   -> 200, total 101
+```
+
+The client sends the capitalised form (`Rare`); both are accepted.
 
 `"Expert Dualstring Bow"` -> **400** `Unknown item base type`. That base type
 does not exist in PoE2; the base type list must come from `data/items` and must
@@ -276,7 +331,8 @@ the trade API documentation does not state:
 3. Rune mods carry no header; the marker is a trailing `(rune)` suffix. Mods
    whose text is a name rather than a value end with `- Unscalable Value`.
 
-Detail and per-sample counts: `README.md`, section "Phase 1 status".
+Per-sample counts (mod lines extracted, resolved, and not filterable) are
+tabulated in the corpus test: `tests/clipboard_corpus.rs`.
 
 ---
 

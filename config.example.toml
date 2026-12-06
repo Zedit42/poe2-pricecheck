@@ -16,8 +16,16 @@ name = "Standard"
 
 [api]
 # GGG asks trade API consumers to put an application name and contact details
-# into the User-Agent. Put your own address here.
-user_agent = "poe2-pricecheck/0.1 (contact: you@example.com)"
+# into the User-Agent. The built-in value is
+#
+#   poe2-pricecheck/<version> (+https://github.com/Zedit42/poe2-pricecheck)
+#
+# which carries the application name and a reachable contact point. Leave this
+# key out to keep that value. Uncomment the line below only if you want a
+# different contact, and put a real address in it: a placeholder like
+# you@example.com is worse than no contact at all.
+#
+# user_agent = "poe2-pricecheck (contact: your-name@your-host)"
 
 [cache]
 # Refresh interval for the trade2/data/* files, in hours.

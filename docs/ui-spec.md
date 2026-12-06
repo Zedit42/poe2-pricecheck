@@ -122,27 +122,63 @@ the same filter.
 | `higher` | 1, built from the last value | |
 | `both` | 2, one per value | only valid where the site exposes two filters |
 
-**The row shows which value was used**: `36.5 (of 26-47)`. One value per row,
-because the API takes one range per stat id.
+**The row shows which value was used**: the `value` column carries the
+midpoint and the line is suffixed with how it was derived, as the CLI prints
+it today:
+
+```
+[ ] explicit   25.5   47.5   36.5   Adds 26(19-29) to 47(33-49) Physical Damage (midpoint of 2 values)
+```
+
+One value per row, because the API takes one range per stat id.
 
 ### Why `mean` and not `lower`
 
-This was measured against the live trade API (2026-12-06), not decided:
+This was measured against the live trade API, twice, and the second measurement
+is the one that stands.
+
+**First measurement (2026-12-06).** A search with `min=max=18` on
+`explicit.stat_3032590688` (`Adds # to # Physical Damage to Attacks`) was
+compared against one item's printed pair. It was concluded that the filter
+compares the midpoint.
+
+**Second measurement (2026-12-07), on the result set itself.** The first pass
+read the answer off too few items and, worse, off an item whose own roll was
+not visible in the query. The check now fetches the listings the search
+returned and reads their printed pairs:
 
 ```
-POST /api/trade2/search/poe2/Standard
-{"query":{"stats":[{"type":"and","filters":[
-   {"id":"explicit.stat_3032590688","value":{"min":40,"max":40}}]}]}}
+filter:  {"id":"explicit.stat_3032590688","value":{"min":18,"max":18}}
+result :  36 total, first 10 listings fetched
+          14 to 22   mid 18.0
+          13 to 23   mid 18.0
+          10 to 26   mid 18.0
+          13 to 23   mid 18.0
+          12 to 24   mid 18.0
+          15 to 21   mid 18.0
+          12 to 24   mid 18.0
+          13 to 23   mid 18.0
+          15 to 21   mid 18.0
+          15 to 21   mid 18.0
+
+  lower end : min 10, max 15   (all different)
+  upper end : min 21, max 26   (all different)
+  midpoint  : 18.0 for all ten
 ```
 
-On `Adds 14(10-15) to 26(18-26) Physical Damage to Attacks`, `min=max=40`
-returns only listings whose **(X+Y)/2** is 40. Filtering on the lower end
-would have matched items this one does not resemble; filtering on the
-midpoint matches how the site itself builds the filter.
+Ten of ten listings have a **different** lower end and a **different** upper
+end, and an identical midpoint. The filter compares the midpoint. `lower` would
+have matched a set this item does not resemble; `higher` likewise.
 
-The band is therefore built around the midpoint too: `min = 40*(1-w)`,
-`max = 40*(1+w)`. The two numbers printed on the item stay visible in the
-label, and the `(of 26-47)` suffix names the pair they came from.
+The band is therefore built around the midpoint: `min = 18*(1-w)`,
+`max = 18*(1+w)` with `w` from config. The line as printed stays in the `line`
+column, unedited, so the midpoint can always be traced back to the pair it came
+from (`26 ... 47` above).
+
+**Limits of the measurement.** One stat id, one league, one page of results
+(10 of 36). Every stat with two values in the corpus is an `Adds X to Y` damage
+mod, and the measurement covers one of them. A second two-value shape has not
+been found to test.
 
 `lower`, `higher` and `both` remain in the configuration because the site
 could change, and because a user comparing two items may want the high end.
@@ -157,7 +193,8 @@ They are not the default.
 * The count is refreshed after `query.debounce_ms` (default `400`) of no
   further edits. Every keystroke restarts the timer; a request is never sent
   per keystroke.
-* Requests pass through the rate limit governor (§`src/ratelimit.rs`). If the
+* Requests pass through the rate limit governor (`src/governor.rs`, driven
+  from `src/session.rs`). If the
   governor says wait, the count shows the previous value with a `waiting Ns`
   label instead of blocking.
 * A search yields a query id; the count comes from the search response
@@ -170,8 +207,16 @@ They are not the default.
 
 `10% reduced X` is stored in stats.json as `#% increased X`. The index already
 performs this swap (`Hit::reduced_swap`). The UI consequence is §3: the filter
-value is negated, and the row is labelled `8% reduced (filtered as -8%)` so the
-number in the box never looks wrong.
+value is negated, so the `value` column and both band ends are negative while
+the `line` column keeps the game's wording:
+
+```
+[ ] explicit  -46  -25  -35   35% reduced Attribute Requirements
+```
+
+The printed line is never rewritten; only the numbers that go to the API are
+negated. A band around a negative value is ordered so that both ends stay
+negative (§3, *Negative values*).
 
 ## 8. Pseudo stats
 
@@ -240,6 +285,37 @@ debounce_ms = 400            # §6
 Config errors (`range_width <= 0`, empty `ratio_presets`, unknown
 `single_value_mode`, `debounce_ms` outside `50..=5000`) fail at startup with a
 message naming the key, not silently.
+
+## What is measured, and what is not
+
+Measured, with the command that produced it:
+
+| claim | measurement |
+|---|---|
+| 62 mod lines become filter rows | `tests/query_corpus.rs`, run over `tests/corpus/clipboard/` |
+| 58 mod filter rows, 4 lines not filterable | nine corpus items through `poe2-pricecheck query` |
+| 24 pseudo rows | same run |
+| every band is ascending | `tests/query_corpus.rs::every_band_is_ascending` |
+| the midpoint is what the API compares | §5, ten listings fetched from a live search |
+| `reduced` is negated, the line is not | `rare-crossbows-pandemonium-core.txt` → `-35` from `35% reduced` |
+| reversed tier window does not affect the band | `reversed_window_is_detected_and_normalised` |
+| default selection is sendable | `tests/session.rs` (a pseudo-only selection) |
+
+**Not measured, and not to be described as if it were:**
+
+* **The ratio buttons have never been pressed in a UI.** `Selection::apply_ratio`
+  has unit tests, but no window draws them yet. Whether 60/80/90/100 is the
+  right set of presets is a product judgement, not a measurement.
+* **Debounce timing is untested end to end.** `debounce_ms` is read and
+  validated; no overlay exists to fire keystrokes at.
+* **Returning 0 results when every mod row is ticked is an interpretation.**
+  Measured: six narrow bands ANDed on one crossbow give `total: 0`. The
+  explanation (each band is a narrowing condition, so ANDing all of them is
+  narrower than any real listing) was **not** proven by removing rows one at a
+  time. It is a reading of how the query is built, and it is why the default is
+  pseudo-only.
+* **Pseudo rules other than the six wired here** are listed below as not
+  computed. `stats.json` holds 36 pseudo ids; six are used.
 
 ## What Phase 3 and Phase 4 must not do
 
