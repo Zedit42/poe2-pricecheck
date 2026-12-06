@@ -303,11 +303,15 @@ Measured, with the command that produced it:
 
 **Not measured, and not to be described as if it were:**
 
-* **The ratio buttons have never been pressed in a UI.** `Selection::apply_ratio`
-  has unit tests, but no window draws them yet. Whether 60/80/90/100 is the
-  right set of presets is a product judgement, not a measurement.
-* **Debounce timing is untested end to end.** `debounce_ms` is read and
-  validated; no overlay exists to fire keystrokes at.
+* **The ratio buttons have not been pressed by a person.** They exist in the
+  panel and `Overlay::apply_ratio` moves min while leaving max alone (unit
+  test), but no human has clicked one and judged whether the result looks
+  right. Whether 60/80/90/100 is the right set of presets is a product
+  judgement, not a measurement.
+* **Debounce timing is untested end to end.** `prices::coalesce` is tested for
+  the coalescing rule (ten posts inside the quiet period become one search),
+  but the window that produces those posts has not been driven by a hand on a
+  real keyboard.
 * **Returning 0 results when every mod row is ticked is an interpretation.**
   Measured: six narrow bands ANDed on one crossbow give `total: 0`. The
   explanation (each band is a narrowing condition, so ANDing all of them is
@@ -316,6 +320,36 @@ Measured, with the command that produced it:
   pseudo-only.
 * **Pseudo rules other than the six wired here** are listed below as not
   computed. `stats.json` holds 36 pseudo ids; six are used.
+
+## What Phase 4 measured
+
+Phase 4 is the panel. What can be measured without Windows and a running game
+was measured; the rest is listed as open.
+
+| claim | how |
+|---|---|
+| a closed panel draws no frame | `overlay_ui::headless::a_closed_overlay_draws_nothing_and_costs_nothing` |
+| an open panel draws two rows without panicking | `overlay_ui::headless::a_frame_with_two_rows_draws_without_panicking` |
+| Escape closes the panel | `overlay_ui::headless::escape_closes_the_panel` |
+| an empty box means an open end | `boxes::tests::an_empty_box_is_an_open_end_not_an_error` |
+| a rejected box leaves the band alone | `boxes::tests::an_invalid_box_leaves_the_band_alone` |
+| edits coalesce into one search | `prices::tests::only_the_last_selection_of_a_burst_is_searched` |
+| the parse fits the 80 ms budget | `tests/overlay_cost.rs` (ignored): mean 0.26 ms, worst 0.36 ms |
+| a held hotkey does not toggle twice | `overlay_ui::tests::a_held_hotkey_is_ignored_inside_the_guard` |
+
+**Not measured, and open:**
+
+* **The hotkey-to-panel latency.** Only the parse quarter is measured. The
+  panel logs `overlay opened in N ms (hotkey to selection)` on Windows.
+* **Idle RAM and idle CPU.** Measured on macOS only: 93-103 MB and 0.6-0.9 %
+  with the panel closed. Both miss the targets in `README.md`
+  (under 60 MB, under 0.1 %). See `BACKLOG.md`.
+* **Click-through and Alt+Tab exclusion.** `WS_EX_LAYERED` and
+  `WS_EX_TOOLWINDOW` are not set; `BACKLOG.md` says why and what closes it.
+* **A click outside the panel.** The panel closes on Escape and on its own
+  Close button. A click that lands on the game behind an unfocused viewport is
+  not delivered to the viewport at all, so "close on outside click" is not
+  implemented; the toggle key does the same job with one keypress.
 
 ## What Phase 3 and Phase 4 must not do
 
