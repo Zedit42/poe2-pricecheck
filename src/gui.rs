@@ -30,6 +30,32 @@ use crate::tray::{Shared as TraySignals, Tray};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::Instant;
 
+/// Acts on the tip's dismissal: closes the panel and says whether the answer
+/// has to be written down.
+///
+/// Two separate decisions, and mixing them up was a bug. Closing is
+/// unconditional — `draw_tip` only *reports* the dismissal and leaves
+/// `panels.tip` set, so without this the panel was drawn again on the next
+/// frame and none of its buttons did anything. Remembering is conditional on
+/// the box: closing the tip once must not silence it for every later launch.
+///
+/// Returns the preference flag and the log line, so the decision is testable
+/// without a window.
+fn retire_tip(d: Dismissal, panels: &mut Panels, dont_show_again: bool) -> (bool, String) {
+    panels.dismiss_tip(dont_show_again);
+    let save = dont_show_again && matches!(d, Dismissal::NeverAgain);
+    let line = format!(
+        "first-run screen dismissed (box {}), preference {}",
+        if dont_show_again {
+            "ticked"
+        } else {
+            "not ticked"
+        },
+        if save { "saved" } else { "not saved" }
+    );
+    (save, line)
+}
+
 /// Where the invisible root window lives: the coordinates Windows itself uses
 /// for a minimised window. On screen as far as the window manager is concerned,
 /// painted, and 1x1 pixels in a place nobody looks.
@@ -457,20 +483,13 @@ impl eframe::App for Ui {
         // viewport is only created while `open` is true, so a closed panel
         // costs no frames at all.
         if let Some(d) = panels_ui::draw_tip(ctx, &mut self.app, &mut self.panels) {
-            let save = matches!(d, Dismissal::NeverAgain);
-            diag::log(&format!(
-                "first-run screen dismissed (box {}), preference {}",
-                if self.app.tip.dont_show_again {
-                    "ticked"
-                } else {
-                    "not ticked"
-                },
-                if save { "saved" } else { "not saved" }
-            ));
+            let (save, line) = retire_tip(d, &mut self.panels, self.app.tip.dont_show_again);
+            diag::log(&line);
             if save {
                 let s = crate::settings::Settings { show_tip: false };
-                if let Err(e) = crate::settings::save(&s) {
-                    diag::log(&format!("settings save failed: {e}"));
+                match crate::settings::save(&s) {
+                    Ok(()) => diag::log("settings saved: show_tip=false"),
+                    Err(e) => diag::log(&format!("settings save failed: {e}")),
                 }
             }
         }
@@ -582,4 +601,42 @@ pub fn run_with(
             Ok(Box::new(ui))
         }),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_tip_always_closes() {
+        for d in [Dismissal::Close, Dismissal::NeverAgain] {
+            for tick in [false, true] {
+                let mut p = Panels::new(true);
+                let _ = retire_tip(d, &mut p, tick);
+                assert!(!p.tip, "{d:?} tick={tick} left the tip open");
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_ticked_never_again_is_written_down() {
+        let mut p = Panels::new(true);
+        assert!(!retire_tip(Dismissal::Close, &mut p, true).0);
+        let mut p = Panels::new(true);
+        assert!(!retire_tip(Dismissal::NeverAgain, &mut p, false).0);
+        let mut p = Panels::new(true);
+        assert!(retire_tip(Dismissal::NeverAgain, &mut p, true).0);
+    }
+
+    #[test]
+    fn the_log_line_says_what_was_decided() {
+        let mut p = Panels::new(true);
+        let (_, line) = retire_tip(Dismissal::Close, &mut p, false);
+        assert!(line.contains("box not ticked"), "{line}");
+        assert!(line.contains("preference not saved"), "{line}");
+        let mut p = Panels::new(true);
+        let (_, line) = retire_tip(Dismissal::NeverAgain, &mut p, true);
+        assert!(line.contains("box ticked"), "{line}");
+        assert!(line.contains("preference saved"), "{line}");
+    }
 }

@@ -111,6 +111,22 @@ mod tests {
         assert!(!p.any_open());
     }
 
+    /// The panel has to close when the user asks. `draw_tip` only reports the
+    /// dismissal and leaves `tip` set, so without `dismiss_tip` the panel was
+    /// drawn again on the very next frame: "Got it" did nothing.
+    #[test]
+    fn closing_the_tip_closes_it() {
+        let mut p = Panels::new(true);
+        assert!(p.tip);
+        assert!(!p.dismiss_tip(false), "no tick: nothing is remembered");
+        assert!(!p.tip, "the panel must not be drawn again");
+        assert!(!p.any_open());
+
+        let mut p = Panels::new(true);
+        assert!(p.dismiss_tip(true), "tick: the answer is remembered");
+        assert!(!p.tip);
+    }
+
     #[test]
     fn closing_the_tip_reports_the_saved_preference() {
         let mut p = Panels::new(true);
