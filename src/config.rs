@@ -20,6 +20,11 @@ pub struct Config {
     pub overlay_opacity: u8,
     /// Query-building settings, see `docs/ui-spec.md`.
     pub query: Spec,
+    /// How often the category window prices the chosen mechanic again, in
+    /// seconds. Never below `category_panel::MIN_REFRESH_SECS`: the measured
+    /// exchange policy is 5 requests per 15 s, so a shorter interval would lock
+    /// the user out.
+    pub category_refresh_secs: u64,
     /// Identity fields a fresh panel starts with, when the user has an opinion.
     /// `None` means "from the item's rarity" (`Scope::defaults_for`).
     pub scope_override: Option<(Option<bool>, Option<bool>, Option<bool>)>,
@@ -46,6 +51,7 @@ impl Default for Config {
             overlay_width: 520,
             overlay_height: 640,
             overlay_opacity: crate::win_style::DEFAULT_OPACITY,
+            category_refresh_secs: crate::category_panel::DEFAULT_REFRESH_SECS,
             query: Spec::default(),
             scope_override: None,
         }
@@ -138,6 +144,16 @@ impl Config {
                 )));
             }
             cfg.overlay_opacity = v as u8;
+        }
+
+        if let Some(v) = get_u64(&doc, "category", "refresh_secs") {
+            if v < crate::category_panel::MIN_REFRESH_SECS {
+                return Err(Error::Config(format!(
+                    "category.refresh_secs must be at least {} (the exchange rate limit), got {v}",
+                    crate::category_panel::MIN_REFRESH_SECS
+                )));
+            }
+            cfg.category_refresh_secs = v;
         }
 
         apply_query(&doc, &mut cfg.query, &mut cfg.scope_override)?;
@@ -325,6 +341,14 @@ mod tests {
         let cfg = Config::parse("[league]\nname = \"HC Standard\"").unwrap();
         let p = cfg.search_path();
         assert!(p.ends_with("/HC%20Standard"), "path: {p}");
+    }
+
+    #[test]
+    fn a_refresh_below_the_rate_limit_is_rejected() {
+        let err = Config::parse("[category]\nrefresh_secs = 5").unwrap_err();
+        assert!(format!("{err}").contains("refresh_secs"), "{err}");
+        let ok = Config::parse("[category]\nrefresh_secs = 300").unwrap();
+        assert_eq!(ok.category_refresh_secs, 300);
     }
 
     #[test]

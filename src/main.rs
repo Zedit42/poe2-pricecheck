@@ -497,6 +497,16 @@ fn main() {
         if args.iter().any(|a| a == "--settings") {
             poe2_pricecheck_lib::gui::set_open_settings();
         }
+        if args.iter().any(|a| a == "--categories") {
+            poe2_pricecheck_lib::gui::set_open_categories();
+        }
+        // `--category Breach` picks one for the measurement, so the live fetch
+        // path can be exercised without a desktop to click in.
+        if let Some(i) = args.iter().position(|a| a == "--category") {
+            if let Some(id) = args.get(i + 1) {
+                poe2_pricecheck_lib::gui::set_pick_category(id);
+            }
+        }
         start_app(demo, quit_after);
     }
 

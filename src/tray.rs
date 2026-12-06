@@ -72,6 +72,8 @@ pub struct Signals {
     pub status: AtomicBool,
     /// "Settings" was clicked: put the settings window on screen.
     pub settings: AtomicBool,
+    /// "Categories" was clicked: show or hide the category window.
+    pub categories: AtomicBool,
     pub quit: AtomicBool,
     wake: std::sync::Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
 }
@@ -82,6 +84,7 @@ impl Default for Signals {
             open: AtomicBool::new(false),
             status: AtomicBool::new(false),
             settings: AtomicBool::new(false),
+            categories: AtomicBool::new(false),
             quit: AtomicBool::new(false),
             wake: std::sync::Mutex::new(None),
         }
@@ -160,6 +163,9 @@ impl Tray {
         // Opacity, hotkey and league are the three things a user needs without
         // editing a file, and the tray is the only way into the tool.
         let settings = MenuItem::new("Settings", true, None);
+        // One window for all mechanics: it is the cheapest way to have prices
+        // on screen for the thing being run, and it is off until asked for.
+        let categories = MenuItem::new("Categories", true, None);
         let quit = MenuItem::new("Quit", true, None);
         let menu = Menu::new();
         menu.append_items(&[
@@ -169,6 +175,7 @@ impl Tray {
             &PredefinedMenuItem::separator(),
             &show_status,
             &settings,
+            &categories,
             &PredefinedMenuItem::separator(),
             &quit,
         ])
@@ -196,6 +203,7 @@ impl Tray {
         let open_id = open.id().clone();
         let status_id = show_status.id().clone();
         let settings_id = settings.id().clone();
+        let categories_id = categories.id().clone();
         let quit_id = quit.id().clone();
 
         // Menu events arrive on the platform's menu thread. They only set
@@ -218,6 +226,9 @@ impl Tray {
                         } else if event.id == status_id {
                             crate::diag::log("tray menu: Show status clicked");
                             s.raise(&s.status);
+                        } else if event.id == categories_id {
+                            crate::diag::log("tray menu: Categories clicked");
+                            s.raise(&s.categories);
                         } else if event.id == settings_id {
                             crate::diag::log("tray menu: Settings clicked");
                             s.raise(&s.settings);

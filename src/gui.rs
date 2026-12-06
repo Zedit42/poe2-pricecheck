@@ -185,6 +185,15 @@ pub struct Ui {
     league_list: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     /// A note shown under the opacity slider when the platform refused it.
     opacity_note: String,
+    /// The category window's state, shared with its worker. One copy, so the
+    /// prices the window shows are the prices the worker produced.
+    category: std::sync::Arc<std::sync::Mutex<crate::category_panel::Panel>>,
+    /// The thread that prices a category. Created on the first fetch, never
+    /// while the window is closed.
+    category_worker: Option<crate::category_worker::Worker>,
+    /// `static.json`, once it has been read, so the groups are parsed once
+    /// instead of every frame the window is open.
+    category_groups: Option<Vec<crate::category::Group>>,
     /// How many frames were skipped, and how many different reasons were seen.
     /// A log with one line cannot say whether the loop ran once or ten thousand
     /// times, which is the whole question when the panel stops opening.
@@ -258,6 +267,26 @@ impl Ui {
         // the settings file was read, so the controls show the values actually
         // in use rather than the config file's defaults.
         let flow = crate::settings_flow::Flow::begin(cfg, settings, &[]);
+
+        // The category window starts as it was left: open only if the user left
+        // it open. A first launch never puts it on screen unasked, which is what
+        // `None` means.
+        let category = {
+            let mut p = crate::category_panel::Panel::default();
+            p.chosen = settings.category.clone();
+            p.at = settings.category_at;
+            p.refresh_secs = settings
+                .category_refresh_secs
+                .unwrap_or(crate::category_panel::DEFAULT_REFRESH_SECS);
+            if settings.categories_open == Some(true)
+                || OPEN_CATEGORIES.load(std::sync::atomic::Ordering::SeqCst)
+            {
+                p.open();
+                // `open` clears the plan, and choosing built none, so the plan
+                // has to be rebuilt once the groups are read.
+            }
+            std::sync::Arc::new(std::sync::Mutex::new(p))
+        };
 
         let quit = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
 
@@ -377,6 +406,9 @@ impl Ui {
                 settings_flow: flow,
                 hotkey_binding: hotkey,
                 league_list,
+                category,
+                category_worker: None,
+                category_groups: None,
                 opacity_note: String::new(),
                 saved_panel_at: settings.panel_at,
                 last_skip: None,
@@ -555,6 +587,11 @@ impl Ui {
             if self.settings_open {
                 self.close_settings();
             }
+            // Same reason as the settings window: what was chosen while it was
+            // open must not be lost on the way out.
+            if self.category.lock().map(|p| p.open).unwrap_or(false) {
+                self.save_categories();
+            }
             diag::log("shutting down (tray quit)");
             self.quit_requested
                 .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -572,6 +609,24 @@ impl Ui {
         if crate::tray::Signals::take(&self.signals.status) {
             diag::log("status screen opened");
             self.panels.open_status();
+            ctx.request_repaint();
+        }
+        if crate::tray::Signals::take(&self.signals.categories) {
+            let now_open = {
+                let mut p = self.category.lock().expect("category panel poisoned");
+                if p.open {
+                    p.close();
+                    diag::log("category window closed (tray)");
+                    false
+                } else {
+                    p.open();
+                    diag::log("category window opened (tray)");
+                    true
+                }
+            };
+            if !now_open {
+                self.save_categories();
+            }
             ctx.request_repaint();
         }
         if crate::tray::Signals::take(&self.signals.settings) {
@@ -759,6 +814,213 @@ impl Ui {
 
     /// Draws the settings window and acts on what changed, in the order the
     /// flow decides.
+    /// Reads the groups out of the cached `static.json`, once.
+    ///
+    /// The file is written by the download worker during a first launch, so it
+    /// may not exist when the window opens; every frame until it does, this is
+    /// a cheap "no file" check and nothing else.
+    fn category_groups(&mut self) -> Vec<crate::category::Group> {
+        if let Some(g) = &self.category_groups {
+            return g.clone();
+        }
+        let Ok(root) = crate::cache::Cache::default_root() else {
+            return Vec::new();
+        };
+        let cache = crate::cache::Cache::new(root, self.cfg.ttl_hours);
+        let path = cache.path("static");
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            return Vec::new();
+        };
+        let groups = crate::category::groups(&text);
+        diag::log(&format!(
+            "categories: {} group(s) from {}",
+            groups.len(),
+            path.display()
+        ));
+        self.category_groups = Some(groups.clone());
+        groups
+    }
+
+    /// Writes the category window's state: open or closed, which category, and
+    /// where it was dragged.
+    fn save_categories(&mut self) {
+        let Ok(p) = self.category.lock() else {
+            return;
+        };
+        let mut s = self.settings.clone();
+        s.categories_open = Some(p.open);
+        s.category = p.chosen.clone();
+        s.category_at = p.at;
+        s.category_refresh_secs = Some(p.refresh_secs);
+        match crate::settings::save(&s) {
+            Ok(()) => diag::log(&format!(
+                "category window saved: open={} category={} at={:?}",
+                p.open,
+                p.chosen.as_deref().unwrap_or("(none)"),
+                p.at
+            )),
+            Err(e) => diag::log(&format!("category window save failed: {e}")),
+        }
+        // Kept in step so a later save (the tip, a settings change) does not
+        // write the old values back over these.
+        drop(p);
+        self.settings = s;
+    }
+
+    /// Drives the category window: the groups, the worker, the fetch decision
+    /// and the drawing.
+    fn category_frame(&mut self, ctx: &egui::Context) {
+        let open = self.category.lock().map(|p| p.open).unwrap_or(false);
+        if !open {
+            // Closed means no fetch, no worker wake-up and no frame. The thread
+            // itself is left running on purpose: it is blocked on a channel and
+            // costs nothing, while respawning it per open/close would leak the
+            // session's rate limit state.
+            return;
+        }
+
+        let groups = self.category_groups();
+        let had_groups = self
+            .category
+            .lock()
+            .map(|p| !p.groups.is_empty())
+            .unwrap_or(false);
+        if let Ok(mut p) = self.category.lock() {
+            p.set_groups(groups);
+        }
+        // The measurement path names a category. Applied once, when the groups
+        // first exist: choosing before that would leave an empty plan.
+        if !had_groups {
+            if let Ok(pick) = PICK_CATEGORY.lock() {
+                if let Some(id) = pick.as_deref() {
+                    if let Ok(mut p) = self.category.lock() {
+                        if p.selected().is_none() {
+                            p.choose(id);
+                            diag::log(&format!("category chosen by measurement path: {id}"));
+                        }
+                    }
+                }
+            }
+        }
+
+        // A worker is created the first time the window is open with a
+        // category, not at launch.
+        if self.category_worker.is_none() {
+            self.category_worker = Some(crate::category_worker::Worker::spawn(
+                &self.cfg,
+                std::sync::Arc::clone(&self.category),
+                ctx.clone(),
+            ));
+            diag::log("category worker started");
+        }
+        if let Some(w) = &self.category_worker {
+            w.drain();
+        }
+
+        let now = crate::category_worker::now_secs();
+        let league = self.effective_league();
+        let mut ask: Option<(Vec<Vec<String>>, usize)> = None;
+        if let Ok(mut p) = self.category.lock() {
+            if p.wants_fetch(now) {
+                p.begin();
+                // From where a previous attempt stopped: a group of 213 tags is
+                // 22 requests, and a failure at 15 must not throw away the 14.
+                let from = p.done;
+                let plan = p.plan.clone();
+                if !plan.is_empty() {
+                    ask = Some((plan, from));
+                    diag::log(&format!(
+                        "category fetch: {} batch(es) for {} in {}",
+                        ask.as_ref().map(|(p, _)| p.len()).unwrap_or(0),
+                        p.chosen.as_deref().unwrap_or("(none)"),
+                        league
+                    ));
+                }
+            }
+        }
+        if let Some((plan, from)) = ask {
+            if let Some(w) = &self.category_worker {
+                w.fetch(crate::category_panel::url(&league), plan, from);
+            }
+            ctx.request_repaint();
+        }
+
+        let actions = {
+            let Ok(mut p) = self.category.lock() else {
+                return;
+            };
+            crate::category_ui::draw(ctx, &mut p)
+        };
+        if let Some(a) = actions {
+            if a.refresh {
+                let league = league.clone();
+                let mut go = None;
+                if let Ok(mut p) = self.category.lock() {
+                    p.restart();
+                    p.begin();
+                    go = Some((p.plan.clone(), 0usize));
+                    diag::log(&format!(
+                        "category refresh: {} in {}",
+                        p.chosen.as_deref().unwrap_or("(none)"),
+                        league
+                    ));
+                }
+                if let (Some((plan, from)), Some(w)) = (go, &self.category_worker) {
+                    if !plan.is_empty() {
+                        w.fetch(crate::category_panel::url(&league), plan, from);
+                    }
+                }
+                ctx.request_repaint();
+            }
+            if a.close {
+                diag::log("category window closed (Close button or Escape)");
+                self.save_categories();
+            }
+        }
+
+        // A change of category, a drag, or arriving prices all ask for a frame;
+        // an idle window asks for none.
+        if let Ok(mut p) = self.category.lock() {
+            if p.take_redraw() {
+                ctx.request_repaint();
+            }
+        }
+    }
+
+    /// The league a request goes to.
+    ///
+    /// Order, and why: a league the user picked in the settings window wins over
+    /// everything, because it is the most recent thing they said. Next is the
+    /// league the API reports as the current challenge league — that is what
+    /// makes a new season work without editing a file. `config.toml` is next,
+    /// and "Standard" last, for a first launch with no network.
+    ///
+    /// Measured 2026-12-06: `/api/trade2/data/leagues` returns six entries in a
+    /// stable order, and `leagues::current` picks the softcore challenge league
+    /// from them (`Forbidden Rites`, with `HC Forbidden Rites` and two older
+    /// seasons beside it). Before this was wired, every request went to
+    /// `Standard` because that is what the config file says.
+    fn effective_league(&self) -> String {
+        if let Some(picked) = &self.settings.league {
+            return picked.clone();
+        }
+        if let Ok(list) = self.league_list.lock() {
+            if !list.is_empty() {
+                let as_leagues: Vec<crate::leagues::League> = list
+                    .iter()
+                    .map(|id| crate::leagues::League { id: id.clone() })
+                    .collect();
+                if let Some(l) = crate::leagues::current(&as_leagues) {
+                    return l.id.clone();
+                }
+            }
+        }
+        if !self.cfg.league.is_empty() {
+            return self.cfg.league.clone();
+        }
+        "Standard".to_string()
+    }
+
     fn settings_frame(&mut self, ctx: &egui::Context) {
         if !self.settings_open {
             return;
@@ -1044,6 +1306,7 @@ impl eframe::App for Ui {
         }
 
         self.settings_frame(ctx);
+        self.category_frame(ctx);
 
         // The tool window style has to be re-applied when a viewport appears:
         // egui creates a fresh native window for each one.
@@ -1096,6 +1359,13 @@ impl eframe::App for Ui {
         if self.settings_open {
             self.close_settings();
         }
+        // The category window's state has the same problem: which category, and
+        // where it was dragged, are only in memory until written. Measured
+        // 2026-12-15 on this path: state.toml came back with nothing but
+        // `show_tip`.
+        if self.category.lock().map(|p| p.open).unwrap_or(false) {
+            self.save_categories();
+        }
     }
 }
 
@@ -1105,6 +1375,27 @@ static OPEN_SETTINGS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicB
 
 pub fn set_open_settings() {
     OPEN_SETTINGS.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Opens the category window on the first frame.
+///
+/// The measurement path, for the same reason `--demo` exists: the tray menu
+/// cannot be clicked without a desktop. It only saves the user a click; nothing
+/// else behaves differently.
+static OPEN_CATEGORIES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_open_categories() {
+    OPEN_CATEGORIES.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// The category the measurement path starts on, if any.
+static PICK_CATEGORY: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+pub fn set_pick_category(id: &str) {
+    if let Ok(mut slot) = PICK_CATEGORY.lock() {
+        *slot = Some(id.to_string());
+    }
+    OPEN_CATEGORIES.store(true, std::sync::atomic::Ordering::SeqCst);
 }
 
 /// Opens the event loop and blocks until the application quits.

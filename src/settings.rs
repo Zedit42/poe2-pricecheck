@@ -26,6 +26,15 @@ pub struct Settings {
     pub hotkey_modifiers: Option<Vec<String>>,
     /// League chosen in the settings window. `None` means "from `config.toml`".
     pub league: Option<String>,
+    /// Category window: is it open. `None` means "as it was in the last
+    /// release", i.e. closed: a new window must not appear uninvited.
+    pub categories_open: Option<bool>,
+    /// The category the window was last showing.
+    pub category: Option<String>,
+    /// Where the category window was dragged to.
+    pub category_at: Option<(f32, f32)>,
+    /// Seconds between refreshes in the category window.
+    pub category_refresh_secs: Option<u64>,
 }
 
 impl Default for Settings {
@@ -37,6 +46,10 @@ impl Default for Settings {
             hotkey: None,
             hotkey_modifiers: None,
             league: None,
+            categories_open: None,
+            category: None,
+            category_at: None,
+            category_refresh_secs: None,
         }
     }
 }
@@ -92,6 +105,46 @@ impl Settings {
                     s.league = Some(v.to_string());
                 }
             }
+            if let Some(v) = doc
+                .get("ui")
+                .and_then(|u| u.get("categories_open"))
+                .and_then(|v| v.as_bool())
+            {
+                s.categories_open = Some(v);
+            }
+            if let Some(v) = doc
+                .get("ui")
+                .and_then(|u| u.get("category"))
+                .and_then(|v| v.as_str())
+            {
+                if !v.trim().is_empty() {
+                    s.category = Some(v.to_string());
+                }
+            }
+            let cx = doc
+                .get("ui")
+                .and_then(|u| u.get("category_x"))
+                .and_then(|v| v.as_float().or_else(|| v.as_integer().map(|i| i as f64)));
+            let cy = doc
+                .get("ui")
+                .and_then(|u| u.get("category_y"))
+                .and_then(|v| v.as_float().or_else(|| v.as_integer().map(|i| i as f64)));
+            if let (Some(x), Some(y)) = (cx, cy) {
+                if x.is_finite() && y.is_finite() {
+                    s.category_at = Some((x as f32, y as f32));
+                }
+            }
+            if let Some(v) = doc
+                .get("ui")
+                .and_then(|u| u.get("category_refresh_secs"))
+                .and_then(|v| v.as_integer())
+            {
+                // Below the minimum is a broken file rather than a request: the
+                // exchange policy would lock the user out within half a minute.
+                if v >= crate::category_panel::MIN_REFRESH_SECS as i64 {
+                    s.category_refresh_secs = Some(v as u64);
+                }
+            }
             if let (Some(x), Some(y)) = (x, y) {
                 // A position that is not a number is not a position. NaN would
                 // poison every comparison downstream.
@@ -125,6 +178,18 @@ impl Settings {
         }
         if let Some(v) = &self.league {
             out.push_str(&format!("league = {}\n", toml_string(v)));
+        }
+        if let Some(v) = self.categories_open {
+            out.push_str(&format!("categories_open = {v}\n"));
+        }
+        if let Some(v) = &self.category {
+            out.push_str(&format!("category = {}\n", toml_string(v)));
+        }
+        if let Some((x, y)) = self.category_at {
+            out.push_str(&format!("category_x = {x:.0}\ncategory_y = {y:.0}\n"));
+        }
+        if let Some(v) = self.category_refresh_secs {
+            out.push_str(&format!("category_refresh_secs = {v}\n"));
         }
         out
     }
@@ -213,6 +278,10 @@ mod tests {
             hotkey: None,
             hotkey_modifiers: None,
             league: None,
+            categories_open: None,
+            category: None,
+            category_at: None,
+            category_refresh_secs: None,
         };
         assert_eq!(Settings::parse(&s.to_toml()), s);
         let s = Settings {
@@ -222,6 +291,10 @@ mod tests {
             hotkey: None,
             hotkey_modifiers: None,
             league: None,
+            categories_open: None,
+            category: None,
+            category_at: None,
+            category_refresh_secs: None,
         };
         assert_eq!(Settings::parse(&s.to_toml()), s);
         // A negative position is a real position: the left monitor.
@@ -232,6 +305,10 @@ mod tests {
             hotkey: None,
             hotkey_modifiers: None,
             league: None,
+            categories_open: None,
+            category: None,
+            category_at: None,
+            category_refresh_secs: None,
         };
         assert_eq!(Settings::parse(&s.to_toml()), s);
     }
@@ -263,6 +340,10 @@ mod tests {
             hotkey: None,
             hotkey_modifiers: None,
             league: None,
+            categories_open: None,
+            category: None,
+            category_at: None,
+            category_refresh_secs: None,
         };
         save_to(&p, &first).unwrap();
         let mut again = load_from(&p);
@@ -280,12 +361,11 @@ mod tests {
     #[test]
     fn the_settings_window_choices_round_trip() {
         let s = Settings {
-            show_tip: false,
-            panel_at: None,
             opacity: Some(65),
             hotkey: Some("F5".into()),
             hotkey_modifiers: Some(vec!["ctrl".into(), "alt".into()]),
             league: Some("HC Runes of Aldur".into()),
+            ..Default::default()
         };
         assert_eq!(Settings::parse(&s.to_toml()), s);
     }
@@ -301,6 +381,10 @@ mod tests {
             hotkey: None,
             hotkey_modifiers: None,
             league: None,
+            categories_open: None,
+            category: None,
+            category_at: None,
+            category_refresh_secs: None,
         };
         let back = Settings::parse(&s.to_toml());
         assert_eq!(back.opacity, None);
@@ -314,12 +398,10 @@ mod tests {
     #[test]
     fn awkward_characters_survive_the_file() {
         let s = Settings {
-            show_tip: true,
-            panel_at: None,
             opacity: Some(80),
             hotkey: Some("\\".into()),
-            hotkey_modifiers: None,
             league: Some(r#"The "hard" league"#.into()),
+            ..Default::default()
         };
         assert_eq!(Settings::parse(&s.to_toml()), s);
     }
@@ -357,15 +439,45 @@ mod tests {
             &p,
             &Settings {
                 show_tip: false,
-                panel_at: None,
-                opacity: None,
-                hotkey: None,
-                hotkey_modifiers: None,
-                league: None,
+                ..Default::default()
             },
         )
         .unwrap();
         assert!(!load_from(&p).show_tip);
         let _ = std::fs::remove_file(&p);
+    }
+}
+
+#[cfg(test)]
+mod category_tests {
+    use super::*;
+
+    #[test]
+    fn a_category_window_position_survives_a_round_trip() {
+        let s = Settings {
+            categories_open: Some(true),
+            category: Some("Breach".into()),
+            category_at: Some((120.0, 340.0)),
+            category_refresh_secs: Some(300),
+            ..Default::default()
+        };
+        let back = Settings::parse(&s.to_toml());
+        assert_eq!(back.categories_open, Some(true));
+        assert_eq!(back.category.as_deref(), Some("Breach"));
+        assert_eq!(back.category_at, Some((120.0, 340.0)));
+        assert_eq!(back.category_refresh_secs, Some(300));
+    }
+
+    #[test]
+    fn a_refresh_below_the_measured_minimum_is_ignored() {
+        // 5 s would spend the exchange budget (5 per 15 s) within a minute.
+        let s = Settings::parse("[ui]\ncategory_refresh_secs = 5\n");
+        assert!(s.category_refresh_secs.is_none());
+    }
+
+    #[test]
+    fn an_absent_file_does_not_open_the_category_window() {
+        // A first launch must not put a new window on screen unasked.
+        assert!(Settings::parse("").categories_open.is_none());
     }
 }

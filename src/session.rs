@@ -98,6 +98,11 @@ pub struct Session {
     client: Client,
     search: Governor,
     fetch: Governor,
+    /// The exchange endpoint has its own policy, separate from search and
+    /// fetch: `trade-exchange-request-limit`, measured `5:15:60,10:90:300,
+    /// 30:300:1800`. Sharing a governor with the others would let a category
+    /// refresh delay a price check, and vice versa.
+    exchange: Governor,
     /// Total time spent waiting for a rate limit window, for reporting.
     pub waited: Duration,
     /// The block, shared with the panel so it can count down.
@@ -119,6 +124,7 @@ impl Session {
             client: Client::new(user_agent),
             search: Governor::new("trade-search-request-limit"),
             fetch: Governor::new("trade-fetch-request-limit"),
+            exchange: Governor::new("trade-exchange-request-limit"),
             waited: Duration::ZERO,
             block,
             wake: None,
@@ -141,6 +147,10 @@ impl Session {
 
     pub fn fetch_remaining(&self) -> Option<u32> {
         self.fetch.remaining()
+    }
+
+    pub fn exchange_remaining(&self) -> Option<u32> {
+        self.exchange.remaining()
     }
 
     /// Sends a request through the given governor: waits for a free slot,
@@ -195,6 +205,7 @@ impl Session {
         let governor = match which {
             Which::Search => &mut self.search,
             Which::Fetch => &mut self.fetch,
+            Which::Exchange => &mut self.exchange,
         };
         // The reason is logged before sleeping, never after: if the process
         // is killed during a long wait, the log still says which rule caused
@@ -210,6 +221,7 @@ impl Session {
         let governor = match which {
             Which::Search => &mut self.search,
             Which::Fetch => &mut self.fetch,
+            Which::Exchange => &mut self.exchange,
         };
         // Recorded on arrival, not on send: the server counted it when it got
         // there, which is later than when we posted it. Later is the safe side.
@@ -292,6 +304,22 @@ impl Session {
         trade::parse_search(&res.body)
     }
 
+    /// `POST /api/trade2/exchange/poe2/{league}`. Prices a batch of tags in one
+    /// request; the caller keeps each batch at or under
+    /// `category::WANT_LIMIT`.
+    ///
+    /// Returns the raw body on success: the shape is the same map-or-list the
+    /// search endpoint deals in, and `exchange::quotes` reads both.
+    pub fn exchange(&mut self, url: &str, body: &str) -> Result<String, String> {
+        let res = self.call(Which::Exchange, |c| c.post_json(url, body))?;
+        if res.status != 200 {
+            let detail = crate::exchange::api_error(&res.body)
+                .unwrap_or_else(|| res.body.chars().take(200).collect::<String>());
+            return Err(format!("exchange HTTP {}: {}", res.status, detail));
+        }
+        Ok(res.body)
+    }
+
     /// `GET /api/trade2/fetch/{hashes}?query={id}`. At most ten hashes; the
     /// caller passes one page.
     pub fn fetch(&mut self, url: &str) -> Result<Vec<Listing>, String> {
@@ -315,6 +343,7 @@ impl Session {
 enum Which {
     Search,
     Fetch,
+    Exchange,
 }
 
 impl Which {
@@ -322,6 +351,7 @@ impl Which {
         match self {
             Which::Search => "search",
             Which::Fetch => "fetch",
+            Which::Exchange => "exchange",
         }
     }
 }

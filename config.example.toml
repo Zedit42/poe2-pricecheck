@@ -65,3 +65,12 @@ pseudo_include_by_default = false
 single_value_mode = "mean"
 # Wait this long after the last edit before asking the trade API for a count.
 debounce_ms = 400
+
+# The category window: prices for the mechanic you are running (Breach,
+# Ritual, Expedition and the rest), in one small window from the tray menu.
+# It is off until asked for: closed, it sends nothing and wakes nothing.
+[category]
+# How often the shown category is priced again. Measured exchange rate limit is
+# `5:15:60,10:90:300,30:300:1800`, so anything under 30 would lock you out
+# within half a minute; the loader refuses a smaller value.
+refresh_secs = 300
