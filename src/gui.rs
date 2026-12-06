@@ -30,6 +30,11 @@ use crate::tray::{Shared as TraySignals, Tray};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::Instant;
 
+/// Where the invisible root window lives: the coordinates Windows itself uses
+/// for a minimised window. On screen as far as the window manager is concerned,
+/// painted, and 1x1 pixels in a place nobody looks.
+const OFF_SCREEN_AT: egui::Pos2 = egui::pos2(-32000.0, -32000.0);
+
 /// Messages from the worker thread to the shell.
 pub enum Msg {
     Stage(Stage),
@@ -380,6 +385,12 @@ impl eframe::App for Ui {
         // includes the tray thread, the hotkey thread and the price thread.
 
         self.frames += 1;
+        if self.frames == 1 {
+            diag::log(&format!(
+                "root window visible but off screen at ({:.0}, {:.0}), 1x1, no taskbar",
+                OFF_SCREEN_AT.x, OFF_SCREEN_AT.y
+            ));
+        }
         if self.frames <= 5 {
             // With no visible window there is nothing else to look at, so the
             // frame count is the only evidence that the loop is alive.
@@ -390,12 +401,12 @@ impl eframe::App for Ui {
             ));
         }
         if self.frames == 2 {
-            // eframe calls `set_visible(true)` after the first painted frame.
-            // The root window is not part of the interface, so it goes back
-            // into hiding. The panel is a separate native window and does not
-            // depend on this one being visible.
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-            diag::log("root window hidden again after its first frame");
+            // eframe makes the root window visible after the first painted
+            // frame, which can move it into view on some platforms. It has to
+            // stay visible — that is what keeps WM_PAINT coming — so it is put
+            // back off screen rather than hidden.
+            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(OFF_SCREEN_AT));
+            diag::log("root window put back off screen after its first frame");
         }
         if self.frames == 1 {
             if let Some(sel) = self.demo.take() {
@@ -504,15 +515,31 @@ pub fn run_with(
     let started = Instant::now();
     let window_cfg = cfg.clone();
 
-    // The root viewport is never shown: it exists because egui needs one to own
-    // the event loop and the GL context. `with_visible(false)` plus a zero
-    // sized window keeps it out of sight and out of the way.
+    // The root viewport is visible but parked off screen, not hidden.
+    //
+    // Measured 2026-12-10, from a Windows log: with `with_visible(false)` the
+    // process came up, logged "event loop up", applied the tool window style,
+    // hid the root window after its first frame, and then wrote nothing else
+    // for the rest of its life. No hotkey line, no capture line, no tray menu.
+    //
+    // Cause: Windows only sends WM_PAINT to visible windows. winit delivers
+    // `RedrawRequested` from WM_PAINT, and eframe draws a frame per
+    // `RedrawRequested`. `request_repaint()` calls `InvalidateRect`, which
+    // queues a paint for a window that will never be painted, so the event
+    // loop sat in `GetMessage` and every wake-up — hotkey, tray click, price
+    // answer — was requested and then dropped.
+    //
+    // A visible 1x1 window at -32000,-32000 keeps the paint path alive and
+    // still costs nothing to look at. Frames are only drawn when something asks
+    // for one: there is no tick, so an idle process still sleeps.
     let opts = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1.0, 1.0])
             .with_min_inner_size([1.0, 1.0])
             .with_title("poe2-pricecheck")
-            .with_visible(false)
+            .with_position(OFF_SCREEN_AT)
+            .with_visible(true)
+            .with_active(false)
             .with_taskbar(false)
             .with_decorations(false)
             .with_resizable(false),
