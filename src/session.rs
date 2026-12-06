@@ -30,14 +30,15 @@ const SAFETY: Duration = Duration::from_millis(600);
 
 /// The body actually sent: `sort` is a sibling of `query`, not a field inside
 /// it. Getting this wrong returns 400 "Invalid query".
+///
+/// The whole query object is serialised, not a hand-picked subset. An earlier
+/// version copied `status` and `stats` only and silently dropped `type`, so
+/// every search returned `total: 0` while the request looked well formed.
 pub fn search_body(sel: &Selection) -> String {
     let q = trade::query_body(sel);
     let inner = serde_json::json!({
-        "query": {
-            "status": q.status,
-            "stats": q.stats,
-        },
-        "sort": q.sort,
+        "query": q,
+        "sort": { "price": "asc" },
     });
     inner.to_string()
 }
@@ -114,7 +115,11 @@ impl Session {
     /// `POST /api/trade2/search/poe2/{league}`. Returns the query id and the
     /// first page of hashes.
     pub fn search(&mut self, url: &str, sel: &Selection) -> Result<SearchResult, String> {
-        if sel.included().is_empty() {
+        // A pseudo row is a filter too: the default selection is pseudo only.
+        // Checking mod rows alone refused exactly the selection the spec
+        // ships with.
+        let pseudo_sent = sel.pseudo.iter().filter(|p| p.include).count();
+        if sel.included().is_empty() && pseudo_sent == 0 {
             return Err("nothing selected: tick at least one row".into());
         }
         let body = search_body(sel);
@@ -191,7 +196,73 @@ mod tests {
         assert!(v["query"].get("sort").is_none(), "sort must not be nested");
         assert!(v["query"].get("status").is_some());
         assert!(v["query"].get("stats").is_some());
-        assert!(!body.contains("rarity"), "rarity is not a top-level filter");
+        assert!(
+            v["query"].get("rarity").is_none(),
+            "rarity is never a top-level field: it is 400"
+        );
+    }
+
+    /// The defect this locks: `search_body` copied `status` and `stats` by hand
+    /// and dropped everything else, so `type` never reached the API and every
+    /// search answered `total: 0` while the request looked well formed. This
+    /// test failed to exist, which is why the CLI "worked".
+    #[test]
+    fn the_body_carries_the_base_type() {
+        let item = golem_bond();
+        let sel = Selection::build(&item, &Spec::default());
+        let v: serde_json::Value = serde_json::from_str(&search_body(&sel)).unwrap();
+        assert_eq!(v["query"]["type"], "Linen Belt");
+        assert!(
+            v["query"].get("name").is_none(),
+            "a rare item's name is a generated affix, not an identity"
+        );
+        assert_eq!(
+            v["query"]["filters"]["type_filters"]["filters"]["rarity"]["option"],
+            "Rare"
+        );
+    }
+
+    /// A unique is searched by name as well as base type. Measured: without the
+    /// name a unique search also succeeds, but the name is what makes the
+    /// result set the unique rather than every item on that base.
+    #[test]
+    fn a_unique_is_searched_by_name() {
+        use crate::index::Index;
+        use crate::item_class;
+        use crate::parser::{self, ItemClass};
+        use crate::query::Spec;
+        use crate::stats::Root;
+
+        let body = std::fs::read_to_string("tests/corpus/stats-full.json").unwrap();
+        let ix = Index::build(&Root::parse(&body).unwrap());
+        let text =
+            std::fs::read_to_string("tests/corpus/clipboard/unique-helmets-starkonjas-head.txt")
+                .unwrap();
+        let first = parser::parse(&text, &ix, ItemClass::Other);
+        let item = parser::parse(&text, &ix, item_class::class_of(&first.base));
+        let sel = Selection::build(&item, &Spec::default());
+        let v: serde_json::Value = serde_json::from_str(&search_body(&sel)).unwrap();
+        assert_eq!(v["query"]["type"], "Leatherbound Hood");
+        assert_eq!(v["query"]["name"], "Starkonja\'s Head");
+    }
+
+    /// The defect this locks: pseudo rows were computed, ticked in the CLI and
+    /// then never sent, so the strongest filters on a rare item did nothing.
+    #[test]
+    fn a_ticked_pseudo_row_reaches_the_request() {
+        let item = golem_bond();
+        let sel = Selection::build(&item, &Spec::default());
+        assert!(!sel.pseudo.is_empty(), "the belt has resistances");
+        let v: serde_json::Value = serde_json::from_str(&search_body(&sel)).unwrap();
+        let filters = v["query"]["stats"][0]["filters"].as_array().unwrap();
+        let ids: Vec<&str> = filters.iter().filter_map(|f| f["id"].as_str()).collect();
+        for p in sel.pseudo.iter().filter(|p| p.include) {
+            assert!(
+                ids.contains(&p.stat_id.as_str()),
+                "pseudo {} was ticked but not sent: {ids:?}",
+                p.stat_id
+            );
+        }
     }
 
     #[test]
@@ -202,8 +273,34 @@ mod tests {
         let body = search_body(&sel);
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
         let filters = v["query"]["stats"][0]["filters"].as_array().unwrap();
-        assert_eq!(filters.len(), 1, "only the included row is sent");
-        assert_eq!(filters[0]["id"], sel.rows[0].stat_id);
+        // Other rows are unticked by default; pseudo rows are ticked by
+        // default, so only they may appear alongside the one chosen row.
+        let included: Vec<&str> = filters.iter().filter_map(|f| f["id"].as_str()).collect();
+        assert!(
+            included.contains(&sel.rows[0].stat_id.as_str()),
+            "the included row must be sent"
+        );
+        for r in sel.rows.iter().skip(1) {
+            assert!(!r.include);
+            assert!(
+                !included.contains(&r.stat_id.as_str()),
+                "an unticked row must not be sent: {}",
+                r.stat_id
+            );
+        }
+    }
+
+    /// The default selection is pseudo rows only. It must be sendable: an
+    /// earlier guard counted mod rows alone and refused the spec's own default.
+    #[test]
+    fn the_default_selection_is_sendable() {
+        let item = golem_bond();
+        let sel = Selection::build(&item, &Spec::default());
+        assert!(sel.included().is_empty(), "mod rows are off by default");
+        assert!(!sel.pseudo.is_empty(), "pseudo rows are on by default");
+        let v: serde_json::Value = serde_json::from_str(&search_body(&sel)).unwrap();
+        let filters = v["query"]["stats"][0]["filters"].as_array().unwrap();
+        assert_eq!(filters.len(), sel.pseudo.len());
     }
 
     #[test]

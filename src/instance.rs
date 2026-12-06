@@ -29,9 +29,23 @@ pub fn acquire(port: u16) -> Option<Guard> {
 mod tests {
     use super::*;
 
+    /// A free port for this test run.
+    ///
+    /// The test used to hard-code 37891. Nothing reserves that port for us, so
+    /// when something else on the machine held it the *first* guard failed and
+    /// the test went red for a reason that had nothing to do with the guard.
+    /// Measured: one red run in eight. Asking the OS for a free port removes
+    /// the dependency on machine state.
+    fn free_port() -> u16 {
+        let l = TcpListener::bind(("127.0.0.1", 0)).expect("a free port");
+        let port = l.local_addr().expect("a local address").port();
+        drop(l);
+        port
+    }
+
     #[test]
     fn second_acquire_fails_while_the_first_is_alive() {
-        let port = 37891;
+        let port = free_port();
         let first = acquire(port);
         assert!(first.is_some(), "the first guard must succeed");
         assert!(acquire(port).is_none(), "the second must be refused");

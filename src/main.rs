@@ -39,7 +39,8 @@ fn usage() -> ! {
            poe2-pricecheck query <file>      show the filter rows for a parsed item\n\
            poe2-pricecheck capture           capture mode: hotkey, copy, parse, print\n\
            poe2-pricecheck capture --once    one capture, no hotkey (for testing)\n\
-           poe2-pricecheck search <file>     search the trade API and show prices\n",
+           poe2-pricecheck search <file>     search the trade API and show prices\n\
+           \x20                                (--all-rows to AND every mod row)\n",
         env!("CARGO_PKG_VERSION")
     );
     std::process::exit(2)
@@ -488,7 +489,8 @@ fn main() {
         if args.len() < 2 {
             usage();
         }
-        let r = cmd_search(&cache, &cfg, &args[1]);
+        let all = args.iter().any(|a| a == "--all-rows");
+        let r = cmd_search(&cache, &cfg, &args[1], all);
         if let Err(e) = r {
             eprintln!("error: {e}");
             std::process::exit(1);
@@ -527,26 +529,31 @@ fn main() {
 ///
 /// Everything network-facing goes through `session::Session`, so both rate
 /// limit policies are enforced here exactly as they will be in the overlay.
-fn cmd_search(c: &Cache, cfg: &config::Config, file: &str) -> Result<()> {
+fn cmd_search(c: &Cache, cfg: &config::Config, file: &str, all: bool) -> Result<()> {
     let text = std::fs::read_to_string(file)?;
     let ix = load_index(c)?;
     let item = parse_item(&text, &ix);
 
-    // Default selection: every row that produced a usable band. The overlay
-    // lets the user untick rows; this command has no UI, so it sends the
-    // defaults and says how many that is.
+    // The defaults from the spec, unchanged: mod rows off, pseudo rows on.
+    //
+    // An earlier version ticked every row before sending. Twelve narrow bands
+    // ANDed together match no listing at all, so the command always printed
+    // `0 total` and looked broken. The overlay opens with the same defaults.
     let mut sel = Selection::build(&item, &cfg.query);
-    for r in &mut sel.rows {
-        r.include = true;
+    if all {
+        for r in &mut sel.rows {
+            r.include = true;
+        }
     }
 
     println!(
-        "{} | {} | {}  -  {} of {} rows sent",
+        "{} | {} | {}  -  {} mod rows of {} sent, {} pseudo",
         item.rarity.as_str(),
         item.name,
         item.base,
         sel.included().len(),
-        sel.rows.len()
+        sel.rows.len(),
+        sel.pseudo.iter().filter(|p| p.include).count()
     );
 
     let mut session = session::Session::new(&cfg.user_agent);
@@ -570,10 +577,23 @@ fn cmd_search(c: &Cache, cfg: &config::Config, file: &str) -> Result<()> {
         println!("  fetch  : {} listings", listings.len());
 
         match trade::price_summary(&listings) {
-            Some(s) => println!(
-                "  price  : {} {} (min {} / median {} / max {} of {} listings)",
-                s.median, s.currency, s.min, s.median, s.max, s.count
-            ),
+            Some(s) => {
+                println!(
+                    "  price  : {} {} (min {} / median {} / max {}, {} listings)",
+                    s.median, s.currency, s.min, s.median, s.max, s.count
+                );
+                // A page can mix currencies. Saying "1 listing" next to a page
+                // of five hides the four that were skipped.
+                let mix = trade::currency_mix(&listings);
+                if mix.len() > 1 {
+                    let parts: Vec<String> = mix.iter().map(|(c, n)| format!("{n} {c}")).collect();
+                    println!(
+                        "  mixed  : {} (summarised in {} only)",
+                        parts.join(", "),
+                        s.currency
+                    );
+                }
+            }
             None => println!("  price  : no priced listing on the first page"),
         }
         for l in listings.iter().take(5) {

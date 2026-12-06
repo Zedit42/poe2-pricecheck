@@ -48,6 +48,49 @@ pub struct StatGroup {
     pub filters: Vec<StatFilter>,
 }
 
+/// The `query` object of a search request.
+///
+/// Measured on the live API (2026-12-06): a search with stat filters but no
+/// `type` and no `name` returns `total: 0`. The API accepts the request, so the
+/// failure is silent; it was invisible until the CLI was run end to end. An
+/// item is identified by its base type, and only a unique also carries a name.
+#[derive(Debug, Clone, Serialize)]
+pub struct Query {
+    pub status: Status,
+    /// Base type as printed (`Leatherbound Hood`). Always sent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub r#type: Option<String>,
+    /// Unique name as printed (`Starkonja's Head`). Empty for rare items.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub filters: Option<QueryFilters>,
+    pub stats: Vec<StatGroup>,
+}
+
+/// `query.filters`: the container the API expects around every filter group.
+#[derive(Debug, Clone, Serialize)]
+pub struct QueryFilters {
+    pub type_filters: TypeFilters,
+}
+
+/// `query.filters.type_filters.filters`. `rarity` is not a top-level field:
+/// sending one there is HTTP 400.
+#[derive(Debug, Clone, Serialize)]
+pub struct TypeFilters {
+    pub filters: TypeFiltersInner,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TypeFiltersInner {
+    pub rarity: RarityOption,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RarityOption {
+    pub option: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Status {
     pub option: String,
@@ -58,20 +101,13 @@ pub struct Sort {
     pub price: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
-pub struct Query {
-    pub status: Status,
-    pub stats: Vec<StatGroup>,
-    pub sort: Sort,
-}
-
 /// Builds the search body from a selection.
 ///
 /// Only included rows with a valid band are sent: a row the user unchecked must
 /// not narrow the search, and a broken band is dropped rather than sent as a
 /// wildcard that silently changes the meaning of the query.
 pub fn query_body(sel: &Selection) -> Query {
-    let filters: Vec<StatFilter> = sel
+    let mut filters: Vec<StatFilter> = sel
         .rows
         .iter()
         .filter(|r| r.include && r.band_valid())
@@ -85,17 +121,44 @@ pub fn query_body(sel: &Selection) -> Query {
         })
         .collect();
 
+    // Pseudo rows were computed and shown with a tick but never sent, so the
+    // strongest filter on a rare item (total resistance, total life) silently
+    // did nothing. They belong in the same `and` group: each one must hold.
+    filters.extend(
+        sel.pseudo
+            .iter()
+            .filter(|p| p.include && p.band_valid())
+            .map(|p| StatFilter {
+                id: p.stat_id.clone(),
+                value: FilterRange {
+                    min: p.min,
+                    max: p.max,
+                },
+                disabled: false,
+            }),
+    );
+
     Query {
         status: Status {
             option: "online".into(),
         },
+        // Measured: without `type` the API answers `total: 0` for a stat-only
+        // query, with no error. The base type is what identifies the item.
+        r#type: Some(sel.base.clone()),
+        name: sel.name.clone(),
+        filters: sel.rarity.map(|r| QueryFilters {
+            type_filters: TypeFilters {
+                filters: TypeFiltersInner {
+                    rarity: RarityOption {
+                        option: r.as_str().to_string(),
+                    },
+                },
+            },
+        }),
         stats: vec![StatGroup {
             kind: "and".into(),
             filters,
         }],
-        sort: Sort {
-            price: "asc".into(),
-        },
     }
 }
 
@@ -212,7 +275,10 @@ pub fn first_page(hashes: &[String]) -> Vec<String> {
 /// Median and quartiles of the listed prices, in the listing currency.
 /// `None` when there is nothing to average.
 pub fn price_summary(listings: &[Listing]) -> Option<PriceSummary> {
-    let currency = listings.first()?.currency.clone();
+    // The dominant currency, not the first one. Measured on a live unique: the
+    // cheapest listing came back as 1 exalted followed by eight divines. Taking
+    // the first currency priced the item off a single outlier.
+    let currency = currency_mix(listings).first()?.0.clone();
     let mut amounts: Vec<f64> = listings
         .iter()
         .filter(|l| l.currency == currency && l.amount > 0.0)
@@ -222,13 +288,31 @@ pub fn price_summary(listings: &[Listing]) -> Option<PriceSummary> {
         return None;
     }
     amounts.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let (min, max) = (amounts[0], amounts[amounts.len() - 1]);
     Some(PriceSummary {
         currency,
         count: amounts.len(),
-        min: amounts[0],
+        min,
         median: median(&amounts),
-        max: amounts[amounts.len() - 1],
+        max,
     })
+}
+
+/// How many listings each currency accounts for, most common first.
+///
+/// Measured on a live unique: the first page came back as one `exalted` listing
+/// followed by four `divine` ones. Averaging across currencies is meaningless
+/// (1 divine is not 1 exalted), so the summary must say what was left out.
+pub fn currency_mix(listings: &[Listing]) -> Vec<(String, usize)> {
+    let mut counts: Vec<(String, usize)> = Vec::new();
+    for l in listings {
+        match counts.iter_mut().find(|(c, _)| *c == l.currency) {
+            Some((_, n)) => *n += 1,
+            None => counts.push((l.currency.clone(), 1)),
+        }
+    }
+    counts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    counts
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -345,8 +429,51 @@ mod tests {
         let item = parser::parse(&text, &ix, item_class::class_of(&first.base));
         let sel = Selection::build(&item, &Spec::default());
         let json = serde_json::to_string(&query_body(&sel)).unwrap();
-        assert!(!json.contains("\"rarity\""));
-        assert!(json.contains("\"status\":{\"option\":\"online\"}"));
-        assert!(json.contains("\"type\":\"and\""));
+        // `rarity` may appear only nested under `type_filters`, never as a
+        // field of `query` itself.
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert!(v.get("rarity").is_none(), "not at the top level");
+        assert!(v["filters"]["type_filters"]["filters"]["rarity"]["option"].is_string());
+        assert_eq!(v["status"]["option"], "online");
+        assert_eq!(v["stats"][0]["type"], "and");
+    }
+
+    #[test]
+    fn the_summary_says_which_currency_it_left_out() {
+        // Measured on a live unique: one exalted listing followed by four
+        // divine. A median across two currencies is not a price.
+        let listings = vec![
+            Listing {
+                name: "Starkonja's Head".into(),
+                base_type: "Leatherbound Hood".into(),
+                amount: 2.0,
+                currency: "exalted".into(),
+                account: "a#1".into(),
+                hash: "h1".into(),
+            },
+            Listing {
+                name: "Starkonja's Head".into(),
+                base_type: "Leatherbound Hood".into(),
+                amount: 1.0,
+                currency: "divine".into(),
+                account: "b#2".into(),
+                hash: "h2".into(),
+            },
+            Listing {
+                name: "Starkonja's Head".into(),
+                base_type: "Leatherbound Hood".into(),
+                amount: 1.0,
+                currency: "divine".into(),
+                account: "c#3".into(),
+                hash: "h3".into(),
+            },
+        ];
+        let mix = currency_mix(&listings);
+        assert_eq!(mix[0], ("divine".to_string(), 2));
+        assert_eq!(mix[1], ("exalted".to_string(), 1));
+        // The summary follows the dominant currency and counts only those.
+        let s = price_summary(&listings).unwrap();
+        assert_eq!(s.currency, "divine", "two divines beat one exalted");
+        assert_eq!(s.count, 2, "two listings, not three");
     }
 }

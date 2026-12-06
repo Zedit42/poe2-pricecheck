@@ -12,7 +12,7 @@
 //! * The trade request is built from `Selection` only.
 
 use crate::item_class::class_of;
-use crate::parser::{Item, ModSource};
+use crate::parser::{Item, ModSource, Rarity};
 use serde::Serialize;
 
 /// Shape of the value box on one filter row.
@@ -269,11 +269,28 @@ pub struct PseudoRow {
     pub from: Vec<String>,
 }
 
+impl PseudoRow {
+    /// Same rule as `Row::band_valid`: both ends present and ascending.
+    pub fn band_valid(&self) -> bool {
+        match (self.min, self.max) {
+            (Some(a), Some(b)) => a < b,
+            _ => true,
+        }
+    }
+}
+
 /// Everything needed to build one search request.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Selection {
     pub rows: Vec<Row>,
     pub pseudo: Vec<PseudoRow>,
+    /// Base type as printed. Sent as `type`: measured, a stat-only query with
+    /// no base type returns `total: 0` and no error.
+    pub base: String,
+    /// Unique name as printed, `None` for rare items.
+    pub name: Option<String>,
+    /// Item rarity, sent under `type_filters`.
+    pub rarity: Option<Rarity>,
     /// Lines that produced no stat id and therefore cannot be searched.
     pub unmatched: Vec<String>,
     pub spec: Spec,
@@ -395,6 +412,14 @@ impl Selection {
         Selection {
             rows,
             pseudo,
+            base: item.base.clone(),
+            // A rare item's name is a generated affix string ("Golem Bond"),
+            // not an identity: only a unique is searched by name.
+            name: match item.rarity {
+                Rarity::Unique => Some(item.name.clone()),
+                _ => None,
+            },
+            rarity: Some(item.rarity),
             unmatched,
             spec: spec.clone(),
         }
@@ -589,6 +614,9 @@ mod tests {
         let mut sel = Selection {
             rows: vec![r.clone()],
             pseudo: vec![],
+            base: "Linen Belt".into(),
+            name: None,
+            rarity: Some(Rarity::Rare),
             unmatched: vec![],
             spec: spec(),
         };
@@ -655,6 +683,9 @@ mod tests {
                 reduced_swap: false,
             }],
             pseudo: vec![],
+            base: "Linen Belt".into(),
+            name: None,
+            rarity: Some(Rarity::Rare),
             unmatched: vec![],
             spec: spec(),
         };
