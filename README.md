@@ -49,11 +49,8 @@ text (an image, for example) it is left untouched rather than rewritten.
 
 ## Configuration
 
-The first launch writes `config.toml` next to the program's settings folder:
-
-```
-%APPDATA%\poe2pricecheck\poe2-pricecheck\config\config.toml
-```
+The first launch writes `config.toml` into the settings folder listed under
+*Files and the log* below. Nothing is asked; the defaults are usable.
 
 Two things worth changing:
 
@@ -70,6 +67,45 @@ Two things worth changing:
 
 Trade API requests carry an application name and the project address in the
 User-Agent header, which is what GGG asks for.
+
+## Files and the log
+
+Two folders, kept apart on purpose: what you configure, and what can be thrown
+away.
+
+| what | Windows | macOS |
+|---|---|---|
+| `config.toml`, `state.toml`, `pricecheck.log` | `%APPDATA%\poe2pricecheck\poe2-pricecheck\config\` | `~/Library/Application Support/dev.poe2pricecheck.poe2-pricecheck/` |
+| downloaded game data | `%LOCALAPPDATA%\poe2pricecheck\poe2-pricecheck\cache\data\` | `~/Library/Caches/dev.poe2pricecheck.poe2-pricecheck/` |
+
+On Linux both live under `~/.config/` and `~/.cache/`.
+
+The log's own path is written as the first line of the log every launch, so
+when in doubt, open the file and read it there:
+
+```
+[1796562877] log file: C:\Users\you\AppData\Roaming\poe2pricecheck\poe2-pricecheck\config\pricecheck.log
+```
+
+Things worth looking for in it:
+
+```
+tray icon created (hwnd=0x...)              the icon exists
+tray icon in tray (...)  /  NOT IN TRAY     the shell really has it
+hotkey registered: . mods=[] code=Period id=46
+hotkey pressed (id=46), frame requested
+frame N painted, X ms since start
+overlay visible after X ms (hotkey to first frame)
+data download started / finished
+wait search window-full 5/5@10s ...         a rate limit wait and its reason
+```
+
+`NOT IN TRAY` is the interesting one. The icon library reports success even
+when Windows refuses the icon, so this line comes from asking the shell
+directly.
+
+Safe to delete: `state.toml` (the tip comes back) and the data folder (it
+downloads again). `config.toml` is yours; the application never rewrites it.
 
 ## Status
 

@@ -211,3 +211,65 @@ uploaded asset.
 
 **What closes it.** A `verify-release` job that downloads the published asset
 and asserts subsystem, size and import list after upload.
+
+## Diagnostics
+
+### The application could be invisible on Windows, and the log could not say why
+
+**What was wrong.** Two independent faults, both found only from a Windows log
+on 2026-12-10:
+
+1. **Nothing logged on success.** Tray install, hotkey registration, frame
+   count, download progress and the log file's own path were silent. Only
+   failures were written. "There is no tray line" was therefore
+   indistinguishable from "the tray was never installed" — which is exactly how
+   it was reported, twice.
+
+2. **The hidden root window froze the event loop.** `with_visible(false)` meant
+   Windows never sent `WM_PAINT`, winit therefore never delivered
+   `RedrawRequested`, and eframe never drew a frame. Every wake-up (hotkey,
+   tray click, price answer) called `request_repaint()`, which only queues a
+   paint for a window that will never be painted. The process ran forever with
+   no window, no tray icon and no hotkey.
+
+**Done.** Both are fixed: commit 54f62b9 adds success logging for every step
+above, and f8c9760 keeps the root window visible but parked at (-32000,
+-32000), 1x1, out of the taskbar. The tray now reports
+`tray icon in tray` or `NOT IN TRAY` from `Shell_NotifyIconGetRect`, because
+`tray-icon` 0.24 discards the result of `Shell_NotifyIconW(NIM_ADD)` and
+returns `Ok` even when the shell refuses the icon. "Ok" is not "in the tray".
+
+**Open.** Whether the off-screen window fixes it on Windows is **not
+verified**; the next Windows log is the measurement. Idle cost of a visible
+1x1 window is likewise unmeasured and belongs to the Phase 5 table.
+
+### state.toml said `show_tip = false` and nobody knows how it got there
+
+**What.** The test machine's `state.toml` had `show_tip = false`, so the
+first-run screen never appeared. The user reports never having ticked the box.
+
+**What is ruled out.** Both commits that can write the file
+(`3833d7d` and `a513656`) only write it when the box is ticked; checked by
+walking every revision that mentions `show_tip: false`. Neither writes it
+unconditionally.
+
+**What is still possible.** The box was ticked at some point, the file was
+edited by hand, or a build between those two commits wrote it — the latter two
+cannot be told apart from here.
+
+**What closes it.** A `show_tip` log line on every launch (done, 54f62b9) and a
+fresh profile: delete `state.toml`, launch, dismiss the tip with *Got it* and
+no tick, then check that the file says `true` or does not exist.
+
+### Every capture still loses one line
+
+**What.** Windows runs of v0.2.0 line-based output show `7/8 matched` and
+`6/7 matched`: one mod line per item is not resolved to a stat id, and the log
+does not say which.
+
+**Done.** `Selection.unmatched` already carries the text of each unresolved
+line. Only the count is logged.
+
+**What closes it.** Log the text of each unmatched line, then compare against
+the corpus. No line should be unexplained; `docs/api-verification.md` lists the
+shapes that are known to be hard.
