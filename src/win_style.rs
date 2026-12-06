@@ -331,3 +331,93 @@ mod tests {
         assert!(Report::default().line().contains("applied to 0 of 0"));
     }
 }
+
+/// Makes a window translucent without losing the rest of its extended styles.
+///
+/// `WS_EX_LAYERED` is the only way to get a per-window alpha on Windows. It is
+/// what makes "80% opaque over the game" possible at all: egui paints an opaque
+/// surface, so an alpha in the theme alone would blend with black, not with the
+/// game behind it.
+///
+/// The trade is that a layered window is composited by the DWM rather than
+/// painted straight to the screen, which on some drivers costs an extra copy per
+/// frame. That is why the opacity is configurable and Phase 5 measures both
+/// settings rather than assuming.
+#[cfg(windows)]
+pub fn set_alpha(hwnd: isize, opacity: u8) -> bool {
+    use windows_sys::Win32::Foundation::{HWND, TRUE};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongPtrW, IsWindow, SetLayeredWindowAttributes, SetWindowLongPtrW, GWL_EXSTYLE,
+        LWA_ALPHA, WS_EX_LAYERED,
+    };
+
+    let hwnd = hwnd as HWND;
+    if hwnd.is_null() || unsafe { IsWindow(hwnd) } != TRUE {
+        return false;
+    }
+    let ex = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
+    if ex & WS_EX_LAYERED == 0 {
+        unsafe { SetWindowLongPtrW(hwnd, GWL_EXSTYLE, (ex | WS_EX_LAYERED) as isize) };
+    }
+    // 255 is fully opaque; the caller passes 0..=255.
+    unsafe { SetLayeredWindowAttributes(hwnd, 0, opacity, LWA_ALPHA) != 0 }
+}
+
+#[cfg(not(windows))]
+pub fn set_alpha(_hwnd: isize, _opacity: u8) -> bool {
+    false
+}
+
+/// The byte value `SetLayeredWindowAttributes` wants for a percentage.
+///
+/// Kept out of the Win32 function so the clamping rule is testable: a config of
+/// 0 would make the panel invisible and 200 would silently wrap.
+pub fn opacity_byte(percent: u8) -> u8 {
+    let p = percent.clamp(MIN_OPACITY, 100) as u32;
+    ((p * 255) / 100) as u8
+}
+
+/// Below this the panel is a rumour rather than a panel; above it, the game is.
+pub const MIN_OPACITY: u8 = 20;
+
+/// The default: readable over a bright game, still showing it through.
+pub const DEFAULT_OPACITY: u8 = 80;
+
+#[cfg(test)]
+mod alpha_tests {
+    use super::*;
+
+    #[test]
+    fn full_opacity_is_the_maximum_byte() {
+        assert_eq!(opacity_byte(100), 255);
+    }
+
+    #[test]
+    fn the_default_opacity_is_eighty_percent() {
+        assert_eq!(opacity_byte(DEFAULT_OPACITY), 204);
+    }
+
+    /// A config of 0 must not make the panel invisible: the user would have
+    /// turned the tool off without meaning to.
+    #[test]
+    fn zero_percent_is_clamped_rather_than_invisible() {
+        assert_eq!(opacity_byte(0), opacity_byte(MIN_OPACITY));
+        assert!(opacity_byte(0) > 0);
+    }
+
+    #[test]
+    fn above_one_hundred_is_clamped_rather_than_wrapped() {
+        assert_eq!(opacity_byte(200), 255);
+        assert_eq!(opacity_byte(101), 255);
+    }
+
+    #[test]
+    fn every_percentage_maps_to_a_monotone_byte() {
+        let mut last = 0;
+        for p in 0..=100u8 {
+            let b = opacity_byte(p);
+            assert!(b >= last, "{p}% went backwards: {last} -> {b}");
+            last = b;
+        }
+    }
+}

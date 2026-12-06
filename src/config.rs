@@ -15,8 +15,14 @@ pub struct Config {
     pub ttl_hours: u64,
     pub overlay_width: u32,
     pub overlay_height: u32,
+    /// Panel opacity as a percentage. 100 is opaque; the default lets the game
+    /// show through. `0` is clamped to `win_style::MIN_OPACITY` at use.
+    pub overlay_opacity: u8,
     /// Query-building settings, see `docs/ui-spec.md`.
     pub query: Spec,
+    /// Identity fields a fresh panel starts with, when the user has an opinion.
+    /// `None` means "from the item's rarity" (`Scope::defaults_for`).
+    pub scope_override: Option<(Option<bool>, Option<bool>, Option<bool>)>,
 }
 
 impl Default for Config {
@@ -39,7 +45,9 @@ impl Default for Config {
             ttl_hours: 24,
             overlay_width: 520,
             overlay_height: 640,
+            overlay_opacity: crate::win_style::DEFAULT_OPACITY,
             query: Spec::default(),
+            scope_override: None,
         }
     }
 }
@@ -123,8 +131,16 @@ impl Config {
         if let Some(v) = get_u64(&doc, "overlay", "height") {
             cfg.overlay_height = v as u32;
         }
+        if let Some(v) = get_u64(&doc, "overlay", "opacity") {
+            if v > 100 {
+                return Err(Error::Config(format!(
+                    "overlay.opacity is a percentage, 0 to 100, got {v}"
+                )));
+            }
+            cfg.overlay_opacity = v as u8;
+        }
 
-        apply_query(&doc, &mut cfg.query)?;
+        apply_query(&doc, &mut cfg.query, &mut cfg.scope_override)?;
 
         cfg.query
             .validate()
@@ -151,7 +167,11 @@ impl Config {
 
 /// Reads the `[query]` table. Every key is optional; a wrong value is an error
 /// naming the key, never a silent fallback.
-fn apply_query(doc: &toml::Value, spec: &mut Spec) -> Result<()> {
+fn apply_query(
+    doc: &toml::Value,
+    spec: &mut Spec,
+    scope: &mut Option<(Option<bool>, Option<bool>, Option<bool>)>,
+) -> Result<()> {
     if let Some(v) = get_f64(doc, "query", "range_width") {
         spec.range_width = v;
     }
@@ -163,6 +183,17 @@ fn apply_query(doc: &toml::Value, spec: &mut Spec) -> Result<()> {
     }
     if let Some(v) = get_bool(doc, "query", "pseudo_include_by_default") {
         spec.pseudo_include_by_default = v;
+    }
+    // Which identity fields a fresh panel starts with. Unset means "whatever
+    // the rarity suggests", which is what makes a unique search by name and a
+    // rare search by base type without the user configuring anything.
+    let scope_override = (
+        get_bool(doc, "query", "scope_base_type"),
+        get_bool(doc, "query", "scope_item_name"),
+        get_bool(doc, "query", "scope_rarity"),
+    );
+    if scope_override.0.is_some() || scope_override.1.is_some() || scope_override.2.is_some() {
+        *scope = Some(scope_override);
     }
     if let Some(v) = get_str(doc, "query", "single_value_mode") {
         spec.single_value_mode = SingleValueMode::parse(&v).ok_or_else(|| {

@@ -100,9 +100,22 @@ pub fn log_path() -> Option<PathBuf> {
 /// Appends one line. Logging never fails the caller: a missing log file is not
 /// worth an error path in the middle of a price check.
 pub fn log(message: &str) {
+    // A test must not write into the log of the copy the user is running.
+    // Measured 2026-12-13: the lifetime tests put forty `hotkey listener
+    // survived: boom` lines into the live log, and the log is the only evidence
+    // for "the panel stopped opening". Tests that need to see a line use
+    // `capture_into` instead.
+    if cfg!(test) {
+        return;
+    }
     if let Some(p) = log_path() {
         append(&p, message);
     }
+}
+
+/// Appends to a chosen file, for tests that want to assert on what was logged.
+pub fn append_for_test(path: &Path, message: &str) {
+    append(path, message);
 }
 
 pub fn append(path: &Path, message: &str) {
@@ -222,5 +235,39 @@ mod tests {
         assert_eq!(text.lines().count(), 5);
         assert!(text.contains("line 99"));
         let _ = std::fs::remove_file(&p);
+    }
+}
+
+#[cfg(test)]
+mod test_isolation {
+    use super::*;
+
+    /// The log is the only evidence a user can hand over when the panel stops
+    /// opening. A test run must not write into it: measured 2026-12-13, a test
+    /// put forty lines of made-up "hotkey listener survived: boom" into the
+    /// live log and buried the real open/close history underneath.
+    #[test]
+    fn a_test_does_not_write_into_the_live_log() {
+        let Some(path) = log_path() else {
+            return; // no config dir in this environment: nothing to protect
+        };
+        let before = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        log("this line must never reach the user's log");
+        let after = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        assert_eq!(before, after, "a test wrote {} bytes into {}", after - before, path.display());
+    }
+
+    /// The writer itself still works, which is what the other tests rely on.
+    #[test]
+    fn the_writer_appends_what_it_is_given() {
+        let dir = std::env::temp_dir().join(format!("diag-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.log");
+        let _ = std::fs::remove_file(&path);
+        append_for_test(&path, "first");
+        append_for_test(&path, "second");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("first") && text.contains("second"), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

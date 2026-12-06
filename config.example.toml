@@ -34,6 +34,9 @@ ttl_hours = 24
 [overlay]
 width = 520
 height = 640
+# Panel opacity, 0 to 100. 100 is opaque. The default lets the game show
+# through; below 20 the panel becomes unreadable and is clamped.
+opacity = 80
 
 [query]
 # Query-building settings. See docs/ui-spec.md.
@@ -42,11 +45,19 @@ height = 640
 range_width = 0.3
 # Buttons beside each row; each sets min to that share of the rolled value.
 ratio_presets = [60, 80, 90, 100]
-# Should a mod row start included? Off by default: a price check narrows down.
+# Should a mod row start included? Off by default. The panel opens on a wide
+# search — the item's identity and nothing else — and every tick narrows it.
+# Measured 2026-12-13: the old pseudo-only default returned 0 results for every
+# item because a pseudo band is as narrow as a mod band.
 include_by_default = false
-# Pseudo rows (total resistance and similar) start included, they narrow rather
-# than exclude.
-pseudo_include_by_default = true
+# Pseudo rows (total resistance and similar) start included? Off, for the same
+# reason. They are one click away and the count in the panel shows the cost.
+pseudo_include_by_default = false
+# Which identity fields a fresh panel starts with. Unset means "from the item's
+# rarity": a rare searches by base type + rarity, a unique by name + rarity.
+# scope_base_type = true
+# scope_item_name = false
+# scope_rarity = true
 # Lines with two numbers ("Adds 26 to 47"): "lower", "higher", "mean" or "both".
 # Default is "mean": measured against the live API, the filter on a two-value
 # damage mod compares the midpoint of the two numbers, not either end.

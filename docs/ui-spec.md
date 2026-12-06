@@ -14,6 +14,44 @@ Terminology used below:
   A mod row can produce zero, one or two filter rows.
 * **pseudo row**: a derived stat (total resistance, total life). It has no
   line on the item; it is computed from the mod rows.
+* **scope**: which identity fields the request carries — base type, item name,
+  rarity. Section 1a.
+
+---
+
+## 1a. Search scope (the default), and why it changed
+
+Measured 2026-12-13. The panel opened on a **pseudo-only** selection. On a real
+item that returned `total: 0`, every time: six narrow bands ANDed together are
+narrower than any real listing, and a pseudo band is as narrow as a mod band.
+
+The default is now the widest search the item supports, and narrowing is the
+user's work:
+
+```
+rare / magic / normal :  base type + rarity, no stat filter at all
+unique                :  name + rarity, no stat filter at all
+```
+
+A unique's base type is shared with every other unique on that base, so the
+name is what identifies it. A rare has no name — the game prints a generated
+affix string — so its base type is what identifies it.
+
+The three fields are checkboxes at the top of the panel, on one line under the
+heading, and they are editable per item. What makes the default safe is not a
+guess about how wide it is: it is that the **live result count sits directly
+below them**, so a user who narrows too far sees the number fall to zero and can
+undo it. The tool no longer decides that for them.
+
+| scope | sent as | typical count |
+|---|---|---|
+| base type + rarity | `type`, `type_filters.rarity` | hundreds |
+| name + rarity | `name`, `type_filters.rarity` | one to a few |
+| rarity only | `type_filters.rarity` | thousands |
+| nothing | refused before a request is made | — |
+
+`Reset` restores the scope as well as the bands: it is one control that changes
+the count by thousands, so leaving it out of Reset would make Reset a lie.
 
 ---
 
@@ -21,7 +59,8 @@ Terminology used below:
 
 Every mod row carries its own `include` flag.
 
-* Default: **off** (`include_by_default = false` in config).
+* Default: **off** (`include_by_default = false` in config). See §1a: the panel
+  opens on the item's identity, not on a set of bands.
 * Clicking the checkbox changes the default band (§3) only; it never changes
   the min or max the user typed.
 * A row whose stat id is unmatched cannot be included; its checkbox is drawn
@@ -238,9 +277,10 @@ Rules:
 * If the contributing mods are excluded (§1), the pseudo row is still shown but
   its own include flag is independent: a user may search "total resist >= 60"
   without pinning each resistance roll.
-* Default include: **on** (`query.pseudo_include_by_default = true`). Unlike a
-  mod row, a pseudo filter narrows rather than excludes, and it is the single
-  most useful filter on a rare item.
+* Default include: **off** (`query.pseudo_include_by_default = false`).
+  It was on, and measured 2026-12-13 that made the panel open on `total: 0`: a
+  pseudo band narrows as hard as a mod band. It is one click away, and the count
+  in the panel shows what the click costs.
 * Pseudo stat ids are `pseudo.pseudo_*` and come from stats.json (36 entries,
   measured), never hard-coded.
 * The contributing lines are listed under the pseudo row so the number is
@@ -312,7 +352,60 @@ Two things this does **not** do yet: it does not remember the position per
 monitor layout, and it cannot tell that a monitor was rearranged until the next
 open. Both are BACKLOG items.
 
-## 10. Reset
+## 10. The panel
+
+Reference: Awakened PoE Trade and Exiled Exchange 2. What is borrowed is the
+shape, not the code: a dark card, one line per mod, the item's name as the
+heading, the two numbers a price check is for drawn larger than the rest.
+
+```
+┌───────────────────────────────────────────────────────┐
+│ ═══════════ drag ═══════════                     8 ms │  drag strip, latency
+│ Starkonja's Head            Unique  Leatherbound Hood │  heading, rarity colour
+│ search  ☑ base type  ☐ name  ☑ rarity                 │  §1a
+│ 412 results      1.2 divine      0.8..9 of 10         │  headline numbers
+│ ☐  mod                    roll   min / max   60 80 90 │  column header once
+│ ☑ +144 to maximum Life     144   [100][/][187]   …    │  one line per mod
+│ ☐ 23% increased Cold Res    23   [ 16][/][ 30]   …    │
+│ …                                                     │
+│ derived (pseudo)                                      │  §8, own heading
+│ ☑ total Elemental Res      126   [ 88][/][164]        │
+│ no value to filter                                    │  §9a, grey
+│ Iron Grip                                             │
+│ not matched (1)                                       │  §9, warning colour
+│ a line the parser could not name                      │
+│ [Reset]                        scope: base type + …   │
+└───────────────────────────────────────────────────────┘
+```
+
+Rules that are fixed by measurement or by the reference tools:
+
+| rule | why |
+|---|---|
+| one grid row per mod, min/max inside it | ten rows have to fit: measured 262 pt for ten, in a 360 pt area |
+| numbers monospace, labels not | a digit changing must not shift the row |
+| heading in the rarity's colour | the game's own convention; a user reads colour before word |
+| rare: base type as heading, no `(no name)` | measured 2026-12-13: every rare showed a placeholder in the most-read spot |
+| `no_value` and `unmatched` on separate lines | they are different failures; §9a |
+| scope checkboxes above the count | the count is what the checkboxes change |
+| opacity is a window alpha, not a fill alpha | an alpha in the fill blends with black, not with the game |
+
+### 10a. Opacity
+
+`overlay.opacity` (default 80) is applied with `WS_EX_LAYERED` +
+`SetLayeredWindowAttributes`, once per open, in the same pass that sets the tool
+window style. It is a single alpha for the whole window, not per-pixel
+transparency: per-pixel alpha costs a composited surface per frame and the
+reference tools do not pay it either.
+
+Below `MIN_OPACITY` (20) the percentage is clamped rather than obeyed: a panel
+at 0 is a tool that looks broken. A config above 100 is rejected at startup.
+
+Measured cost of the layered path, and therefore whether the default ships: see
+Phase 5. The setting exists so a bad measurement is a config change, not a
+release.
+
+## 10b. Reset
 
 One button, `Reset`, returns every row to its default band and default include
 flag, and clears any ratio button state. It does not clear the item or close
@@ -325,11 +418,17 @@ reset is a drop of that layer rather than a recomputation per row.
 ## Config keys (all optional, defaults shown)
 
 ```toml
+[overlay]
+opacity = 80                # §11, per-window alpha
+
 [query]
 range_width = 0.3            # band half-width, §3
 ratio_presets = [60, 80, 90, 100]   # §4
 include_by_default = false   # §1
-pseudo_include_by_default = true    # §8
+pseudo_include_by_default = false   # §8
+scope_base_type = (from rarity)     # §1a
+scope_item_name = (from rarity)     # §1a
+scope_rarity = (from rarity)        # §1a
 single_value_mode = "mean"   # "mean" | "lower" | "higher" | "both", §5
 debounce_ms = 400            # §6
 ```
@@ -353,7 +452,13 @@ Measured, with the command that produced it:
 | the panel opens fully on one monitor | `placement::tests`, eight cases including the two-monitor layout that produced the bug |
 | `reduced` is negated, the line is not | `rare-crossbows-pandemonium-core.txt` → `-35` from `35% reduced` |
 | reversed tier window does not affect the band | `reversed_window_is_detected_and_normalised` |
-| default selection is sendable | `tests/session.rs` (a pseudo-only selection) |
+| the default selection is sendable | `session::tests::the_default_selection_is_sendable` (identity only, no stat filter) |
+| a rare searches by base type, a unique by name | `query::scope_tests::*`, eight tests |
+| the scope survives Reset | `query::scope_tests::reset_restores_the_scope_the_panel_opened_with` |
+| ten mod rows fit without a scroll | `overlay_ui::headless::ten_mod_rows_fit_in_the_panel_without_a_scroll` (measured: 262 pt of 360) |
+| the panel survives ten open/close cycles | `gui::lifetime_tests::the_panel_survives_ten_open_close_cycles` |
+| a failed capture leaves no stale boxes | `gui::lifetime_tests::a_failed_capture_after_a_good_one_leaves_no_stale_boxes` |
+| opacity clamps instead of disappearing | `win_style::alpha_tests` , five tests |
 
 **Not measured, and not to be described as if it were:**
 
@@ -366,12 +471,10 @@ Measured, with the command that produced it:
   the coalescing rule (ten posts inside the quiet period become one search),
   but the window that produces those posts has not been driven by a hand on a
   real keyboard.
-* **Returning 0 results when every mod row is ticked is an interpretation.**
-  Measured: six narrow bands ANDed on one crossbow give `total: 0`. The
-  explanation (each band is a narrowing condition, so ANDing all of them is
-  narrower than any real listing) was **not** proven by removing rows one at a
-  time. It is a reading of how the query is built, and it is why the default is
-  pseudo-only.
+* ~~**Returning 0 results when every mod row is ticked is an interpretation.**~~
+  **Superseded 2026-12-13.** The default is no longer pseudo-only: the panel now
+  opens on the item's identity and no stat filter at all (§1a). The old reading
+  above was the reason for a default that measured 0 results on real items.
 * **Pseudo rules other than the six wired here** are listed below as not
   computed. `stats.json` holds 36 pseudo ids; six are used.
 
@@ -387,6 +490,8 @@ was measured; the rest is listed as open.
 | Escape closes the panel | `overlay_ui::headless::escape_closes_the_panel` |
 | an empty box means an open end | `boxes::tests::an_empty_box_is_an_open_end_not_an_error` |
 | a rejected box leaves the band alone | `boxes::tests::an_invalid_box_leaves_the_band_alone` |
+| a hotkey listener survives a channel error | `gui::lifetime_tests::a_listener_that_failed_once_keeps_listening` |
+| a capture that never answers is released | `gui::lifetime_tests::a_capture_that_never_answers_does_not_block_the_next_one` |
 | edits coalesce into one search | `prices::tests::only_the_last_selection_of_a_burst_is_searched` |
 | the parse fits the 80 ms budget | `tests/overlay_cost.rs` (ignored): mean 0.26 ms, worst 0.36 ms |
 | a held hotkey does not toggle twice | `overlay_ui::tests::a_held_hotkey_is_ignored_inside_the_guard` |

@@ -589,12 +589,23 @@ fn cmd_search(c: &Cache, cfg: &config::Config, file: &str, all: bool) -> Result<
     let ix = load_index(c)?;
     let item = parse_item(&text, &ix);
 
-    // The defaults from the spec, unchanged: mod rows off, pseudo rows on.
+    // The defaults from the spec, unchanged: no stat filter at all, the item's
+    // identity only.
     //
     // An earlier version ticked every row before sending. Twelve narrow bands
     // ANDed together match no listing at all, so the command always printed
-    // `0 total` and looked broken. The overlay opens with the same defaults.
+    // `0 total` and looked broken. A later one ticked the pseudo rows instead,
+    // which are just as narrow and returned zero on real items too. The overlay
+    // opens with the scope below and no band, and `--all` is what narrows it.
     let mut sel = Selection::build(&item, &cfg.query);
+    // The same starting scope the panel uses: base type for a rare, name for a
+    // unique, plus the rarity. No stat filter until `--all`.
+    if let Some((base, name, rarity)) = cfg.scope_override {
+        sel.scope.base_type = base.unwrap_or(sel.scope.base_type);
+        sel.scope.item_name = name.unwrap_or(sel.scope.item_name);
+        sel.scope.rarity = rarity.unwrap_or(sel.scope.rarity);
+        sel.scope_default = sel.scope;
+    }
     if all {
         for r in &mut sel.rows {
             r.include = true;

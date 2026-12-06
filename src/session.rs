@@ -119,12 +119,16 @@ impl Session {
     /// `POST /api/trade2/search/poe2/{league}`. Returns the query id and the
     /// first page of hashes.
     pub fn search(&mut self, url: &str, sel: &Selection) -> Result<SearchResult, String> {
-        // A pseudo row is a filter too: the default selection is pseudo only.
-        // Checking mod rows alone refused exactly the selection the spec
-        // ships with.
-        let pseudo_sent = sel.pseudo.iter().filter(|p| p.include).count();
-        if sel.included().is_empty() && pseudo_sent == 0 {
-            return Err("nothing selected: tick at least one row".into());
+        // What makes a body searchable is an identity, not a tick. Measured
+        // 2026-12-13: this used to refuse a selection with no ticked row, which
+        // was right when the default was pseudo-only. The default now sends the
+        // item's base type and rarity and no stat filter at all — the widest
+        // search the item supports — and refusing that would refuse the default
+        // the panel opens with.
+        if sel.scope.is_empty() {
+            return Err(
+                "nothing selected: turn on base type, item name or rarity in the scope".into(),
+            );
         }
         let body = search_body(sel);
         let res = self.call(Which::Search, |c| c.post_json(url, &body))?;
@@ -255,8 +259,20 @@ mod tests {
         let item = parser::parse(&text, &ix, item_class::class_of(&first.base));
         let sel = Selection::build(&item, &Spec::default());
         let v: serde_json::Value = serde_json::from_str(&search_body(&sel)).unwrap();
-        assert_eq!(v["query"]["type"], "Leatherbound Hood");
+        // A unique is identified by its name. Its base type is shared with
+        // every other unique on that base, so both are sent: this is the one
+        // rarity where the default scope does not include the base type but
+        // the name alone is what makes the result set the unique.
         assert_eq!(v["query"]["name"], "Starkonja\'s Head");
+        assert!(
+            v["query"].get("type").is_none(),
+            "a unique is not narrowed by base type by default"
+        );
+        // Turning the base type on adds it back.
+        let mut with_base = sel.clone();
+        with_base.scope.base_type = true;
+        let v: serde_json::Value = serde_json::from_str(&search_body(&with_base)).unwrap();
+        assert_eq!(v["query"]["type"], "Leatherbound Hood");
     }
 
     /// The defect this locks: pseudo rows were computed, ticked in the CLI and
@@ -310,10 +326,21 @@ mod tests {
         let item = golem_bond();
         let sel = Selection::build(&item, &Spec::default());
         assert!(sel.included().is_empty(), "mod rows are off by default");
-        assert!(!sel.pseudo.is_empty(), "pseudo rows are on by default");
+        assert!(
+            sel.pseudo.iter().all(|p| !p.include),
+            "pseudo rows are off by default too: a pseudo band is as narrow as a mod band"
+        );
         let v: serde_json::Value = serde_json::from_str(&search_body(&sel)).unwrap();
         let filters = v["query"]["stats"][0]["filters"].as_array().unwrap();
-        assert_eq!(filters.len(), sel.pseudo.len());
+        assert!(
+            filters.is_empty(),
+            "the default sends no stat filter at all"
+        );
+        assert_eq!(v["query"]["type"], "Linen Belt", "the identity is sent");
+        assert_eq!(
+            v["query"]["filters"]["type_filters"]["filters"]["rarity"]["option"],
+            "Rare"
+        );
     }
 
     #[test]
@@ -326,6 +353,13 @@ mod tests {
         for p in &mut sel.pseudo {
             p.include = false;
         }
+        // The identity fields are what makes a body searchable now, so this is
+        // what "nothing" means.
+        sel.scope = crate::query::Scope {
+            base_type: false,
+            item_name: false,
+            rarity: false,
+        };
         let mut s = Session::new("poe2-pricecheck-test/0.0 (contact: test)");
         let e = s.search("https://example.invalid/x", &sel).unwrap_err();
         assert!(e.contains("nothing selected"), "{e}");

@@ -62,6 +62,10 @@ pub struct Overlay {
     /// The panel's size in points, so the placement code can decide whether a
     /// position fits on a monitor.
     pub size: (f32, f32),
+    /// Panel opacity as a percentage, from config. Applied to the window with
+    /// `WS_EX_LAYERED`: an alpha in the painted fill would blend with black
+    /// rather than with the game behind the panel.
+    pub opacity: u8,
     /// Points per physical pixel, as egui reports it. Window positions from egui
     /// are in points; monitor work areas from Win32 are in physical pixels, so
     /// one of them has to be converted before they can be compared. Defaults to
@@ -79,6 +83,14 @@ pub struct Overlay {
     /// Set once the panel window has been pushed to the foreground. Reset on
     /// every open, because the window is a new one each time.
     pub front_done: bool,
+    /// The height the last frame's content actually asked for, in points.
+    ///
+    /// Written by the drawing code and read by the layout test: a budget
+    /// computed from guessed row heights passes while the real panel clips the
+    /// tenth row, so the number has to come from egui's own layout.
+    pub last_content_height: f32,
+    /// Whether the last frame's scroll area had to scroll.
+    pub last_needed_scroll: bool,
     opened_at: Option<Instant>,
 }
 
@@ -96,10 +108,13 @@ impl Overlay {
             open_ms: None,
             at: None,
             size: (cfg.overlay_width as f32, cfg.overlay_height as f32),
+            opacity: cfg.overlay_opacity,
             scale: 1.0,
             moved_to: None,
             last_close: None,
             capture_error: None,
+            last_content_height: 0.0,
+            last_needed_scroll: false,
             dirty: false,
             front_done: false,
             opened_at: None,
@@ -147,6 +162,28 @@ impl Overlay {
         // The first count is asked for as soon as the panel is up, not before:
         // the panel is already on screen at this point.
         self.dirty = true;
+    }
+
+    /// Opens the panel with no item and a reason, which is what a failed
+    /// capture shows.
+    ///
+    /// Measured 2026-12-13: the failure path set `capture_error` and `open` but
+    /// never went through `open_with`, so the boxes, the selection and the
+    /// latency of the *previous* item were still in place. The panel then drew
+    /// the previous item's numbers under the failure message.
+    pub fn open_failed(&mut self, why: String, at: Option<(f32, f32)>) {
+        self.close_because(CloseReason::Other);
+        self.capture_error = Some(why);
+        self.open = true;
+        self.at = at;
+        self.opened_at = Some(Instant::now());
+        self.dirty = false;
+    }
+
+    /// Whether the panel knows when it opened, which is what makes its latency
+    /// number a number instead of NaN.
+    pub fn opened_at_set(&self) -> bool {
+        self.opened_at.is_some()
     }
 
     /// Records the first frame after opening. Called once per open.
@@ -216,6 +253,18 @@ impl Overlay {
         }
     }
 
+    /// Opens the search up or closes it down. A change is what the count in the
+    /// panel is measuring, so it asks for a new one like any other edit.
+    pub fn set_scope(&mut self, scope: crate::query::Scope) {
+        let Some(sel) = &mut self.selection else {
+            return;
+        };
+        if sel.scope != scope {
+            sel.scope = scope;
+            self.dirty = true;
+        }
+    }
+
     pub fn toggle_row(&mut self, i: usize, include: bool) {
         if let Some(sel) = &mut self.selection {
             if let Some(r) = sel.rows.get_mut(i) {
@@ -277,9 +326,13 @@ impl Overlay {
         let Some(sel) = &self.selection else {
             return;
         };
-        let pseudo_on = sel.pseudo.iter().any(|p| p.include);
-        if sel.included().is_empty() && !pseudo_on {
-            // Nothing ticked: asking would waste a search on the whole league.
+        // Measured 2026-12-13: this guard used to cancel the search when no row
+        // was ticked. That was written when the default was pseudo-only, where
+        // "nothing ticked" meant "no filter at all". It now means "the item's
+        // identity and nothing else", which is a real query and the default one.
+        // The only body the API refuses is one with no identity either, so that
+        // is the case that is refused here.
+        if sel.scope.is_empty() {
             self.result = None;
             return;
         }
@@ -312,7 +365,15 @@ impl Overlay {
         let sent = sel.included().len();
         let pseudo = sel.pseudo.iter().filter(|p| p.include).count();
         let inverted = sel.invalid_bands();
-        let mut s = format!("{sent} mod rows of {total} sent, {pseudo} pseudo");
+        // The scope comes first: it is what the count is mostly made of, and a
+        // search that has been narrowed to nothing has to say so before it says
+        // anything about rows.
+        let mut s = format!("scope: {}", sel.scope.line());
+        if sel.scope.is_empty() {
+            s.push_str("  -  no identity field on, nothing can be sent");
+            return s;
+        }
+        s.push_str(&format!("  -  {sent} mod rows of {total} sent, {pseudo} pseudo"));
         if inverted > 0 {
             s.push_str(&format!(
                 "  -  {inverted} row{} with min >= max",
@@ -380,6 +441,16 @@ pub const TASKBAR_HIDDEN: bool = true;
 pub const REPEAT_GUARD: Duration = Duration::from_millis(120);
 
 #[cfg(test)]
+pub mod tests_support {
+    //! The selection the tests reuse. Shared rather than copied so a new field
+    //! on `Selection` breaks one place instead of six.
+
+    pub fn selection() -> crate::query::Selection {
+        super::tests::selection()
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::boxes::Pair;
@@ -421,7 +492,7 @@ mod tests {
         }
     }
 
-    fn selection() -> Selection {
+    pub(super) fn selection() -> Selection {
         let mut sel = Selection::build(&item(), &Spec::default());
         // Two rows with a number each, banded.
         sel.rows = vec![
@@ -552,9 +623,12 @@ mod tests {
     fn the_footer_says_how_many_rows_are_sent() {
         let mut o = Overlay::new(&cfg());
         o.open_with(selection(), None, Instant::now());
-        assert!(o.footer().starts_with("0 mod rows of 2 sent"));
+        // The scope comes first now, so the count is found after it rather than
+        // at the start of the line.
+        assert!(o.footer().contains("0 mod rows of 2 sent"), "{}", o.footer());
+        assert!(o.footer().contains("scope: base type + rarity"), "{}", o.footer());
         o.toggle_row(0, true);
-        assert!(o.footer().starts_with("1 mod rows of 2 sent"));
+        assert!(o.footer().contains("1 mod rows of 2 sent"), "{}", o.footer());
     }
 
     #[test]

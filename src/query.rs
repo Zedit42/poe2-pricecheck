@@ -56,14 +56,80 @@ impl Default for Spec {
         Spec {
             range_width: 0.3,
             ratio_presets: vec![60, 80, 90, 100],
+            // Both off. Measured 2026-12-13: a pseudo-only default still
+            // returned `total: 0` on some items, because a pseudo band is as
+            // narrow as a mod band. The default sends no stat filter at all.
             include_by_default: false,
-            pseudo_include_by_default: true,
+            pseudo_include_by_default: false,
             // Measured on the live trade API (2026-12-06): for
             // "Adds X to Y Damage" the filter compares the midpoint, not the
             // lower bound. min=max=40 returned only items whose (X+Y)/2 is 40.
             single_value_mode: SingleValueMode::Mean,
             debounce_ms: 400,
         }
+    }
+}
+
+
+/// Which identity fields narrow a search.
+///
+/// Measured 2026-12-13: with every mod row ticked and the pseudo rows on, six
+/// narrow bands ANDed on one item returned `total: 0`. The panel opened on an
+/// empty result every time, which is a tool that cannot be used even though
+/// every part of it works. The default is therefore the widest search the item
+/// supports — its base type, its rarity, and nothing else — and every checkbox
+/// in the panel narrows from there. Narrowing is the user's decision, and the
+/// live count is what tells them how far they have gone.
+///
+/// A unique is the exception: its base type is shared with every other unique on
+/// that base, so the name is what identifies it. The base type is left out by
+/// default for a unique for the same reason it is left in for a rare.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Default)]
+pub struct Scope {
+    pub base_type: bool,
+    pub item_name: bool,
+    pub rarity: bool,
+}
+
+impl Scope {
+    /// The widest scope that still identifies the item.
+    pub fn defaults_for(rarity: Rarity) -> Scope {
+        match rarity {
+            Rarity::Unique => Scope {
+                base_type: false,
+                item_name: true,
+                rarity: true,
+            },
+            _ => Scope {
+                base_type: true,
+                item_name: false,
+                rarity: true,
+            },
+        }
+    }
+
+    /// Nothing but `online` is left: the API answers 400 for a body with no
+    /// identity at all, so this is reported rather than sent.
+    pub fn is_empty(&self) -> bool {
+        !self.base_type && !self.item_name && !self.rarity
+    }
+
+    /// The one line the panel shows above the rows.
+    pub fn line(&self) -> String {
+        let mut on = Vec::new();
+        if self.base_type {
+            on.push("base type");
+        }
+        if self.item_name {
+            on.push("item name");
+        }
+        if self.rarity {
+            on.push("rarity");
+        }
+        if on.is_empty() {
+            return "none".into();
+        }
+        on.join(" + ")
     }
 }
 
@@ -291,6 +357,11 @@ pub struct Selection {
     pub name: Option<String>,
     /// Item rarity, sent under `type_filters`.
     pub rarity: Option<Rarity>,
+    /// Which identity fields are actually sent. Edited in the panel; the count
+    /// in the panel is what makes the effect visible.
+    pub scope: Scope,
+    /// What `scope` was before the user touched it, so Reset can put it back.
+    pub scope_default: Scope,
     /// Lines that produced no stat id and therefore cannot be searched.
     pub unmatched: Vec<String>,
     /// Lines that *did* resolve to a stat id but print no number, so there is
@@ -430,6 +501,8 @@ impl Selection {
                 _ => None,
             },
             rarity: Some(item.rarity),
+            scope: Scope::defaults_for(item.rarity),
+            scope_default: Scope::defaults_for(item.rarity),
             unmatched,
             no_value,
             spec: spec.clone(),
@@ -454,6 +527,7 @@ impl Selection {
     /// Returns every row to its default band and default include flag (§10).
     /// Edits are dropped rather than recomputed row by row.
     pub fn reset(&mut self) {
+        self.scope = self.scope_default;
         let width = self.spec.range_width;
         let dflt = self.spec.include_by_default;
         for r in &mut self.rows {
@@ -638,6 +712,8 @@ mod tests {
             base: "Linen Belt".into(),
             name: None,
             rarity: Some(Rarity::Rare),
+            scope: crate::query::Scope::defaults_for(crate::parser::Rarity::Rare),
+            scope_default: crate::query::Scope::defaults_for(crate::parser::Rarity::Rare),
             unmatched: vec![],
             no_value: vec![],
             spec: spec(),
@@ -708,6 +784,8 @@ mod tests {
             base: "Linen Belt".into(),
             name: None,
             rarity: Some(Rarity::Rare),
+            scope: crate::query::Scope::defaults_for(crate::parser::Rarity::Rare),
+            scope_default: crate::query::Scope::defaults_for(crate::parser::Rarity::Rare),
             unmatched: vec![],
             no_value: vec![],
             spec: spec(),
@@ -716,5 +794,135 @@ mod tests {
         assert!(sel.included().is_empty());
         sel.rows[0].min = Some(1.0);
         assert_eq!(sel.included().len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod scope_tests {
+    use super::*;
+
+    fn selection_of(rarity: Rarity) -> Selection {
+        Selection {
+            rows: Vec::new(),
+            pseudo: Vec::new(),
+            base: "Linen Belt".into(),
+            name: if rarity == Rarity::Unique {
+                Some("Starkonja's Head".into())
+            } else {
+                None
+            },
+            rarity: Some(rarity),
+            scope: Scope::defaults_for(rarity),
+            scope_default: Scope::defaults_for(rarity),
+            unmatched: Vec::new(),
+            no_value: Vec::new(),
+            spec: Spec::default(),
+        }
+    }
+
+    /// The measured defect: every panel opened on `total: 0`. A rare item's
+    /// default must be its base type plus its rarity and nothing else, so the
+    /// result set is every rare on that base rather than the intersection of
+    /// six bands.
+    #[test]
+    fn a_rare_item_searches_by_base_type_and_rarity_only() {
+        let s = selection_of(Rarity::Rare);
+        assert!(s.scope.base_type);
+        assert!(!s.scope.item_name);
+        assert!(s.scope.rarity);
+        assert!(s.included().is_empty(), "no mod filter by default");
+        assert!(
+            s.pseudo.iter().all(|p| !p.include),
+            "no pseudo filter by default"
+        );
+    }
+
+    /// A rare item's name is a generated affix string, not an identity, so it
+    /// must not be searchable even if the user turns the name on: there is
+    /// nothing to send.
+    #[test]
+    fn a_rare_name_is_never_sent_even_when_the_scope_allows_it() {
+        let mut s = selection_of(Rarity::Rare);
+        s.scope.item_name = true;
+        assert!(
+            s.name.is_none(),
+            "a rare has no name field to send; the item has only an affix string"
+        );
+    }
+
+    #[test]
+    fn a_unique_is_identified_by_name_rather_than_base() {
+        let s = selection_of(Rarity::Unique);
+        assert!(!s.scope.base_type, "every unique on a base shares it");
+        assert!(s.scope.item_name);
+        assert!(s.scope.rarity);
+        assert_eq!(s.name.as_deref(), Some("Starkonja's Head"));
+    }
+
+    #[test]
+    fn every_rarity_with_a_base_type_is_searchable_without_a_stat_filter() {
+        for r in [
+            Rarity::Normal,
+            Rarity::Magic,
+            Rarity::Rare,
+            Rarity::Unique,
+            Rarity::Unknown,
+        ] {
+            let s = selection_of(r);
+            assert!(!s.scope.is_empty(), "{r:?} left no identity field on");
+        }
+    }
+
+    #[test]
+    fn an_empty_scope_is_reported_as_unsearchable() {
+        let s = Scope {
+            base_type: false,
+            item_name: false,
+            rarity: false,
+        };
+        assert!(s.is_empty());
+        assert_eq!(s.line(), "none");
+    }
+
+    #[test]
+    fn the_scope_line_names_exactly_what_is_on() {
+        let s = Scope {
+            base_type: true,
+            item_name: false,
+            rarity: true,
+        };
+        assert_eq!(s.line(), "base type + rarity");
+        let s = Scope {
+            base_type: false,
+            item_name: true,
+            rarity: false,
+        };
+        assert_eq!(s.line(), "item name");
+    }
+
+    /// Reset has to put the scope back as well as the bands, or "Reset" leaves
+    /// the one control that changes the result count by thousands untouched.
+    #[test]
+    fn reset_restores_the_scope_the_panel_opened_with() {
+        let mut s = selection_of(Rarity::Rare);
+        s.scope.base_type = false;
+        s.scope.rarity = false;
+        assert!(s.scope.is_empty());
+        s.reset();
+        assert_eq!(s.scope, s.scope_default);
+        assert!(s.scope.base_type && s.scope.rarity);
+    }
+
+    /// Turning the base type off for a rare leaves the rarity, which is still a
+    /// real search: every rare in the league. That is the user's decision to
+    /// make, and the count in the panel is how they see it.
+    #[test]
+    fn a_rarity_alone_is_a_searchable_scope() {
+        let s = Scope {
+            base_type: false,
+            item_name: false,
+            rarity: true,
+        };
+        assert!(!s.is_empty());
     }
 }

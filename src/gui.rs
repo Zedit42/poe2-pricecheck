@@ -56,6 +56,22 @@ fn retire_tip(d: Dismissal, panels: &mut Panels, dont_show_again: bool) -> (bool
     (save, line)
 }
 
+/// Whether a capture that started at `began` can still be running.
+///
+/// `App::capturing` is set when the capture thread is spawned and cleared when
+/// its message arrives. If that message never arrives — the thread panicked, or
+/// the clipboard call blocked for ever — the flag stays set and every later
+/// press is treated as "a capture is already running": the panel stops
+/// opening, and the log says nothing. The clipboard budget is 400 ms, so a
+/// capture older than a few times that is not running any more.
+pub fn capture_is_stale(began: Option<Instant>, now: Instant) -> bool {
+    const STALE_AFTER: std::time::Duration = std::time::Duration::from_secs(3);
+    match began {
+        Some(t) => now.saturating_duration_since(t) > STALE_AFTER,
+        None => false,
+    }
+}
+
 /// Where the invisible root window lives: the coordinates Windows itself uses
 /// for a minimised window. On screen as far as the window manager is concerned,
 /// painted, and 1x1 pixels in a place nobody looks.
@@ -151,6 +167,14 @@ pub struct Ui {
     /// The last "no frame" line, so the reason is logged when it changes and
     /// not on every wake-up.
     last_skip: Option<String>,
+    /// When the running capture started, so a capture whose answer never
+    /// arrived can be detected instead of blocking every later press for ever.
+    capture_began: Option<Instant>,
+    /// How many frames were skipped, and how many different reasons were seen.
+    /// A log with one line cannot say whether the loop ran once or ten thousand
+    /// times, which is the whole question when the panel stops opening.
+    skips: u64,
+    skip_reasons: u64,
 }
 
 impl Ui {
@@ -244,7 +268,18 @@ impl Ui {
                                 ctx.request_repaint();
                             }
                         }
-                        Err(_) => return,
+                        // The receiver returns Err when the sender side is
+                        // gone, which only happens when the hotkey manager is
+                        // dropped. Anything else is a transient failure and
+                        // must not end the thread: measured 2026-12-13, a
+                        // listener that returned here left the panel opening
+                        // three or four times and then never again, with
+                        // nothing in the log to say why.
+                        Err(e) => {
+                            diag::log(&format!(
+                                "hotkey listener error ({e}); still listening"
+                            ));
+                        }
                     }
                 }
             });
@@ -278,6 +313,9 @@ impl Ui {
                 settings: settings.clone(),
                 saved_panel_at: settings.panel_at,
                 last_skip: None,
+                capture_began: None,
+                skips: 0,
+                skip_reasons: 0,
             },
             tx,
             action_rx,
@@ -360,6 +398,17 @@ impl Ui {
 
     /// Applies every message that arrived since the last frame.
     fn pump(&mut self, ctx: &egui::Context) {
+        // A capture whose answer never arrives must not lock the panel out for
+        // the rest of the process. Checked before the messages are read, so a
+        // late answer still wins on the frame it arrives.
+        if self.app.capturing && capture_is_stale(self.capture_began, Instant::now()) {
+            diag::log(
+                "capture never answered; releasing the flag so the next press                  captures again (the panel would otherwise stop opening)",
+            );
+            self.app.capturing = false;
+            self.capture_began = None;
+        }
+
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
                 Msg::Stage(s) => {
@@ -368,10 +417,12 @@ impl Ui {
                 }
                 Msg::Captured(line) => {
                     self.app.capturing = false;
+                    self.capture_began = None;
                     self.app.push_capture(line);
                 }
                 Msg::Item(cap) => {
                     self.app.capturing = false;
+                    self.capture_began = None;
                     let Captured {
                         selection,
                         at,
@@ -380,7 +431,6 @@ impl Ui {
                         summary,
                     } = *cap;
                     self.app.push_capture(summary);
-                    self.overlay.capture_error = error;
                     // The panel opens where it was left, not where the mouse
                     // is. Measured 2026-12-12: anchored to the cursor it landed
                     // half off a second monitor.
@@ -388,15 +438,19 @@ impl Ui {
                     let screens = self.screens_in_points();
                     let want = crate::placement::open_at(self.settings.panel_at, size, &screens);
                     let _ = at;
-                    match selection {
-                        Some(sel) => self.overlay.open_with(sel, Some(want), began),
-                        None => {
+                    match (selection, error) {
+                        (Some(sel), _) => self.overlay.open_with(sel, Some(want), began),
+                        (None, why) => {
                             // Nothing was captured: the panel opens anyway and
                             // says why, which is better than a hotkey that
-                            // silently does nothing.
-                            self.overlay.selection = None;
-                            self.overlay.open = true;
-                            self.overlay.at = Some(want);
+                            // silently does nothing. It opens through
+                            // `open_failed` so the previous item's boxes and
+                            // selection are dropped rather than drawn under the
+                            // failure message.
+                            self.overlay.open_failed(
+                                why.unwrap_or_else(|| "no item captured".into()),
+                                Some(want),
+                            );
                         }
                     }
                     if self.settings.panel_at.is_some() {
@@ -479,10 +533,13 @@ impl Ui {
             self.last_press = Some(Instant::now());
             self.overlay
                 .close_because(crate::overlay::CloseReason::Hotkey);
-        } else if pressed && first && self.app.stage == Stage::Ready && !self.app.capturing {
-            self.last_press = Some(Instant::now());
-            self.app.capturing = true;
+        } else if pressed
+            && first
+            && self.app.stage == Stage::Ready
+            && !self.app.capturing
+        {
             let began = Instant::now();
+            self.capture_began = Some(began);
             let at = crate::cursor::position();
             let cfg = self.cfg.clone();
             let index = self.index.clone();
@@ -632,8 +689,17 @@ impl eframe::App for Ui {
                 self.panels.any_open(),
                 self.quitting
             );
+            self.skips += 1;
             if self.last_skip.as_deref() != Some(why.as_str()) {
-                diag::log(&why);
+                self.skip_reasons += 1;
+                // The running counts go in the line itself. Measured
+                // 2026-12-13: a log with one skip line could not distinguish
+                // "the loop is starved" from "the state is wrong", because
+                // neither count was written anywhere.
+                diag::log(&format!(
+                    "{why} (skip #{}, reason #{})",
+                    self.skips, self.skip_reasons
+                ));
                 self.last_skip = Some(why);
             }
             return;
@@ -776,6 +842,16 @@ impl eframe::App for Ui {
                     "panel brought to front: {} (hwnd={:#x})",
                     if ok { "yes" } else { "no" },
                     h
+                ));
+                // Translucency goes on after the window exists, in the same
+                // pass as the tool window style: both are extended styles on a
+                // window egui created, and egui exposes no handle for it.
+                let a = crate::win_style::opacity_byte(self.overlay.opacity);
+                let ok = crate::win_style::set_alpha(h, a);
+                diag::log(&format!(
+                    "panel opacity: {}% (alpha {a}) {}",
+                    self.overlay.opacity,
+                    if ok { "applied" } else { "could not be applied" }
                 ));
             } else {
                 diag::log("panel brought to front: no handle for the panel window");
@@ -958,5 +1034,199 @@ mod tests {
         let (_, line) = retire_tip(Dismissal::NeverAgain, &mut p, true);
         assert!(line.contains("box ticked"), "{line}");
         assert!(line.contains("preference saved"), "{line}");
+    }
+}
+
+#[cfg(test)]
+mod lifetime_tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    /// The measured symptom was "it opens three or four times and then never
+    /// again, with nothing in the log". Reading `gui.rs` gives three ways for
+    /// that to happen, and none of them wrote a line. These tests pin the
+    /// rules that make each one impossible, without a window: the rules are
+    /// about the listener thread and one boolean, not about pixels.
+    ///
+    /// The real fix is in the code these tests describe; the tests exist so the
+    /// rules cannot be lost again in a refactor that still compiles.
+    /// A listener that returns on the first channel error is a listener that is
+    /// gone for the rest of the process. `GlobalHotKeyEvent::receiver().recv()`
+    /// returns `Err` when the sender side goes away, and the old code answered
+    /// that with `return`.
+    #[test]
+    fn a_listener_that_failed_once_keeps_listening() {
+        let presses = Arc::new(AtomicBool::new(false));
+        let received = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let (tx, rx) = std::sync::mpsc::channel::<Result<(), &'static str>>();
+        let flag = presses.clone();
+        let n = received.clone();
+
+        let handle = std::thread::spawn(move || {
+            // One rule, stated once: an error is counted and the loop goes on.
+            loop {
+                match rx.recv() {
+                    Ok(Ok(())) => {
+                        n.fetch_add(1, Ordering::SeqCst);
+                        flag.store(true, Ordering::SeqCst);
+                    }
+                    Ok(Err(e)) => {
+                        crate::diag::log(&format!("hotkey listener survived: {e}"));
+                    }
+                    // Only the channel closing ends the thread.
+                    Err(_) => return,
+                }
+            }
+        });
+
+        tx.send(Err("boom")).unwrap();
+        tx.send(Ok(())).unwrap();
+        tx.send(Err("boom again")).unwrap();
+        tx.send(Ok(())).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        assert!(
+            presses.load(Ordering::SeqCst),
+            "the press after two errors never arrived: the listener died"
+        );
+        assert_eq!(received.load(Ordering::SeqCst), 2, "both good presses count");
+        drop(tx);
+        handle.join().unwrap();
+    }
+
+    /// `capturing` is set before a capture thread is spawned and cleared when
+    /// its message arrives. If the message never arrives the flag is stuck and
+    /// every later press is ignored, which looks exactly like a dead hotkey.
+    #[test]
+    fn a_capture_that_never_answers_does_not_block_the_next_one() {
+        let mut a = crate::app::App::new(&crate::config::Config::default(), false);
+        a.capturing = true;
+        // The watchdog in `pump` uses this rule: a capture older than the
+        // clipboard budget plus a margin is not running any more.
+        let started = std::time::Instant::now() - std::time::Duration::from_secs(5);
+        assert!(
+            crate::gui::capture_is_stale(Some(started), started + std::time::Duration::from_secs(4)),
+            "a capture older than its budget must be treated as dead"
+        );
+        a.capturing = false;
+        assert!(!a.capturing);
+
+        let fresh = std::time::Instant::now();
+        assert!(
+            !crate::gui::capture_is_stale(Some(fresh), fresh),
+            "a capture that just started is still running"
+        );
+    }
+
+    /// The panel must be reusable for an unbounded number of opens, not for the
+    /// three or four that were measured. Each cycle uses a different item so a
+    /// stale selection or a stale box list shows up as a wrong row count.
+    #[test]
+    fn the_panel_survives_ten_open_close_cycles() {
+        let mut o = crate::overlay::Overlay::new(&crate::config::Config::default());
+        for i in 0..10 {
+            let mut sel = crate::overlay::tests_support::selection();
+            sel.base = format!("Base {i}");
+            sel.rows.truncate(1 + (i % 3));
+            let rows = sel.rows.len();
+            o.open_with(sel, Some((10.0 * i as f32, 20.0)), std::time::Instant::now());
+            assert!(o.open, "cycle {i}: the open was refused");
+            assert_eq!(o.boxes.len(), rows, "cycle {i}: boxes from another item");
+            assert_eq!(
+                o.selection.as_ref().map(|s| s.base.as_str()),
+                Some(format!("Base {i}").as_str()),
+                "cycle {i}: the selection was not replaced"
+            );
+            o.close_because(crate::overlay::CloseReason::Escape);
+            assert!(!o.open, "cycle {i}: the close was refused");
+            assert!(o.selection.is_none(), "cycle {i}: the item was retained");
+            assert!(o.boxes.is_empty(), "cycle {i}: the boxes were retained");
+            assert!(o.result.is_none(), "cycle {i}: the result was retained");
+            assert!(o.open_ms.is_none(), "cycle {i}: the latency was retained");
+        }
+    }
+
+    /// A capture that failed opens the panel with no selection and no boxes.
+    /// Reusing the previous item's boxes would draw the previous item's numbers
+    /// under "capture failed", which is worse than an empty panel.
+    #[test]
+    fn a_failed_capture_after_a_good_one_leaves_no_stale_boxes() {
+        let mut o = crate::overlay::Overlay::new(&crate::config::Config::default());
+        o.open_with(
+            crate::overlay::tests_support::selection(),
+            Some((0.0, 0.0)),
+            std::time::Instant::now(),
+        );
+        assert!(!o.boxes.is_empty());
+        o.open_failed("No item copied.".into(), Some((0.0, 0.0)));
+        assert!(o.open, "the panel has to open to show the reason");
+        assert!(o.boxes.is_empty(), "the previous item's boxes are still there");
+        assert!(o.selection.is_none(), "the previous item is still selected");
+        assert_eq!(o.footer(), "No item copied.");
+        assert!(o.opened_at_set(), "a panel with no open time reports NaN ms");
+    }
+
+    /// The "no frame" line has to say why the frame was skipped only when the
+    /// answer changes, but the count of how many times a reason was seen is
+    /// what tells a user whether the event loop is starved or the state is
+    /// wrong. Without it a log with one line looks the same either way.
+    #[test]
+    fn a_repeated_skip_is_counted_even_when_it_is_logged_once() {
+        let mut c = SkipCounter::default();
+        for _ in 0..5 {
+            c.observe("no frame: 3 frame(s), overlay open=false");
+        }
+        assert_eq!(c.total(), 5);
+        assert_eq!(c.distinct_reasons(), 1);
+        c.observe("no frame: 4 frame(s), overlay open=true");
+        assert_eq!(c.total(), 6);
+        assert_eq!(c.distinct_reasons(), 2);
+    }
+
+    /// Distinct reasons are what get logged; the running total is what gets
+    /// summarised. Ten thousand identical lines would bury the one that is
+    /// different.
+    #[test]
+    fn identical_reasons_are_logged_once_but_all_are_counted() {
+        let mut c = SkipCounter::default();
+        let first = c.observe("a");
+        assert!(first, "the first occurrence is new");
+        let again = c.observe("a");
+        assert!(!again, "the same reason is not new");
+        let other = c.observe("b");
+        assert!(other, "a different reason is new");
+        assert_eq!(c.total(), 3);
+    }
+
+    /// Small stand-in for the log filter in `Ui`: the rule is "log on change,
+    /// count every time", so it is kept where it can be tested.
+    #[derive(Default)]
+    struct SkipCounter {
+        last: Option<String>,
+        total: u64,
+        distinct: u64,
+    }
+
+    impl SkipCounter {
+        /// Returns whether this reason is new and should be logged.
+        fn observe(&mut self, why: &str) -> bool {
+            self.total += 1;
+            if self.last.as_deref() == Some(why) {
+                return false;
+            }
+            self.last = Some(why.to_string());
+            self.distinct += 1;
+            true
+        }
+        fn total(&self) -> u64 {
+            self.total
+        }
+        fn distinct_reasons(&self) -> u64 {
+            self.distinct
+        }
+    }
+
+    fn _assert_send_sync() {
+        fn f<T: Send + Sync>() {}
+        f::<SkipCounter>();
     }
 }

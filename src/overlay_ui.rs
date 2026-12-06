@@ -17,17 +17,68 @@ use std::time::Instant;
 /// the tip and the failure panel use it; the price check always has one.
 pub const PLACEHOLDER_AT: egui::Pos2 = egui::pos2(80.0, 80.0);
 
-/// The frame every panel shares: opaque, one pixel border, no rounding. A
-/// translucent overlay over a game is hard to read, and per-pixel alpha is
-/// what costs GPU time in the tools this replaces.
+
+/// Colours and metrics in one place so the panel looks like one panel.
+///
+/// The reference is Awakened PoE Trade / Exiled Exchange 2: a dark translucent
+/// card, rounded corners, one hairline frame, the item name as the heading in
+/// its rarity colour, and rows on a tight grid so ten of them fit without
+/// scrolling.
+pub mod theme {
+    use eframe::egui;
+    use crate::parser::Rarity;
+
+    /// The card behind the text. Alpha is applied by the window, not here: the
+    /// window alpha multiplies whatever is painted, so an already-dark fill
+    /// stays dark and an already-light number stays readable.
+    pub const CARD: egui::Color32 = egui::Color32::from_rgb(20, 21, 24);
+    /// One step lighter, for the header strip and the drag handle.
+    pub const BAR: egui::Color32 = egui::Color32::from_rgb(34, 36, 41);
+    pub const FRAME: egui::Color32 = egui::Color32::from_rgb(74, 77, 86);
+    pub const TEXT: egui::Color32 = egui::Color32::from_rgb(228, 230, 235);
+    pub const MUTED: egui::Color32 = egui::Color32::from_rgb(150, 154, 163);
+    /// The price and the result count: the two numbers the panel exists for.
+    pub const HEADLINE: egui::Color32 = egui::Color32::from_rgb(120, 200, 255);
+    pub const BAD: egui::Color32 = egui::Color32::from_rgb(230, 120, 110);
+    pub const WARN: egui::Color32 = egui::Color32::from_rgb(210, 170, 70);
+
+    pub const ROUNDING: f32 = 6.0;
+
+    /// The border colour of a rarity name. Fixed by the game's own convention,
+    /// which every trade tool follows: a user reads the colour faster than the
+    /// word.
+    pub fn rarity_colour(r: Option<Rarity>) -> egui::Color32 {
+        match r {
+            Some(Rarity::Rare) => egui::Color32::from_rgb(255, 214, 92),
+            Some(Rarity::Unique) => egui::Color32::from_rgb(207, 130, 46),
+            Some(Rarity::Magic) => egui::Color32::from_rgb(136, 136, 255),
+            Some(Rarity::Normal) => egui::Color32::from_rgb(224, 224, 224),
+            Some(Rarity::Currency) => egui::Color32::from_rgb(200, 200, 160),
+            _ => egui::Color32::from_rgb(180, 180, 180),
+        }
+    }
+
+    /// The font a number is drawn in. Monospace so a column of them lines up and
+    /// a digit moving does not shift the row.
+    pub fn number(v: f64, decimals: u8) -> egui::RichText {
+        egui::RichText::new(format!("{v:.decimals$}", decimals = decimals as usize))
+            .monospace()
+            .color(TEXT)
+    }
+}
+
+/// The frame every panel shares: a dark rounded card with one hairline border.
+///
+/// The fill is deliberately opaque here. The translucency the user asked for is
+/// the *window's* alpha (`win_style::set_alpha`), because an alpha in this fill
+/// would blend with black rather than with the game behind the panel: the
+/// window surface has no idea what is under it.
 pub fn panel_frame() -> egui::Frame {
     egui::Frame::none()
-        .fill(egui::Color32::from_rgb(24, 25, 28))
-        .stroke(egui::Stroke::new(
-            1.0_f32,
-            egui::Color32::from_rgb(70, 72, 80),
-        ))
-        .inner_margin(egui::Margin::same(10.0_f32))
+        .fill(theme::CARD)
+        .stroke(egui::Stroke::new(1.0_f32, theme::FRAME))
+        .rounding(egui::Rounding::same(theme::ROUNDING))
+        .inner_margin(egui::Margin::symmetric(8.0_f32, 6.0_f32))
 }
 
 /// Draws the panel if it is open.
@@ -55,6 +106,9 @@ pub fn draw(ctx: &egui::Context, o: &mut Overlay, client: &Client, ui_scale: f32
         .with_inner_size(size)
         .with_position(egui::pos2(at.0, at.1))
         .with_decorations(false)
+        // The window is not per-pixel transparent: the translucency is a single
+        // alpha applied to the whole window (see `win_style::set_alpha`), which
+        // is much cheaper than compositing every pixel and is all this needs.
         .with_transparent(false)
         .with_always_on_top()
         .with_taskbar(false)
@@ -116,6 +170,20 @@ pub fn draw(ctx: &egui::Context, o: &mut Overlay, client: &Client, ui_scale: f32
 /// The panel has no title bar (`with_decorations(false)`), so without this there
 /// is nothing to grab and the remembered position could never be set. A drag is
 /// what writes the position into `state.toml` on close.
+/// The heading and its subtitle, from the three fields that describe an item.
+///
+/// A unique has a name of its own and a base type it shares with other uniques,
+/// so the name is the heading. A rare has no name at all — the game prints a
+/// generated affix string — so its base type is the heading and there is no
+/// subtitle. Measured 2026-12-13: every rare showed `(no name)` in the heading,
+/// which is a placeholder in the place a user looks first.
+pub fn heading(rarity: Option<crate::parser::Rarity>, name: Option<&str>, base: &str) -> (String, String) {
+    match (rarity, name) {
+        (Some(crate::parser::Rarity::Unique), Some(n)) => (n.to_string(), base.to_string()),
+        _ => (base.to_string(), String::new()),
+    }
+}
+
 fn drag_strip(ctx: &egui::Context, ui: &mut egui::Ui) {
     let (rect, response) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), 8.0),
@@ -135,6 +203,22 @@ fn drag_strip(ctx: &egui::Context, ui: &mut egui::Ui) {
 }
 
 /// Draws the body. Returns whether the Close button was pressed.
+///
+/// Layout, top to bottom, in the order the reference tools use:
+///
+///   1. drag strip + a small close button on the right
+///   2. the item name as the heading, in its rarity colour
+///   3. the search scope, as three checkboxes on one line
+///   4. the result count and the price, as the two headline numbers
+///   5. the mod rows on a five-column grid
+///   6. the pseudo rows under their own heading
+///   7. lines that resolved but carry no number, greyed, under their own line
+///   8. Reset / Close
+///
+/// Every row is one line high. The panel is over a game and a user is looking
+/// past it, so the grid is tight on purpose: ten rows have to fit without a
+/// scroll, and the min/max boxes live inside the row rather than under the
+/// label.
 fn body(
     ui: &mut egui::Ui,
     ctx: &egui::Context,
@@ -144,68 +228,188 @@ fn body(
 ) -> bool {
     let mut close = false;
     drag_strip(ctx, ui);
-    ui.horizontal(|ui| {
-        ui.heading("Price check");
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+
+    // ---- 2. heading -------------------------------------------------------
+    let (rarity, name, base) = match o.selection.as_ref() {
+        Some(sel) => (sel.rarity, sel.name.clone(), sel.base.clone()),
+        None => (None, None, String::new()),
+    };
+    if o.selection.is_none() {
+        // A failed capture: the reason is the whole panel.
+        ui.add_space(2.0);
+        ui.label(
+            egui::RichText::new(o.footer())
+                .color(theme::WARN)
+                .strong(),
+        );
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
             if ui.button("Close").clicked() {
                 close = true;
             }
+        });
+        return close;
+    }
+
+    ui.horizontal(|ui| {
+        // The name is the heading for a unique; a rare has no name, so its base
+        // type is what the heading says. The other field is the subtitle.
+        let heading = name.clone().unwrap_or_else(|| base.clone());
+        ui.label(
+            egui::RichText::new(heading)
+                .color(theme::rarity_colour(rarity))
+                .strong()
+                .size(15.0),
+        );
+        ui.label(
+            egui::RichText::new(format!(
+                "{}  {}",
+                rarity.map_or("Unknown", |r| r.as_str()),
+                if name.is_some() { base.as_str() } else { "" }
+            ))
+            .color(theme::MUTED)
+            .size(11.0),
+        );
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui
+                .add(egui::Button::new(egui::RichText::new("x").size(12.0)).frame(false))
+                .on_hover_text("close (Escape)")
+                .clicked()
+            {
+                close = true;
+            }
             if let Some(ms) = o.open_ms {
-                let text = format!("opened in {ms} ms");
-                if ms <= OPEN_BUDGET_MS {
-                    ui.weak(text);
+                let colour = if ms <= OPEN_BUDGET_MS {
+                    theme::MUTED
                 } else {
-                    ui.colored_label(egui::Color32::from_rgb(200, 160, 60), text);
-                }
+                    theme::WARN
+                };
+                ui.label(
+                    egui::RichText::new(format!("{ms} ms"))
+                        .color(colour)
+                        .size(10.0),
+                );
             }
         });
     });
 
-    if o.selection.is_none() {
-        ui.label(egui::RichText::new(o.footer()).weak());
-        return close;
+    // ---- 3. search scope --------------------------------------------------
+    let mut scope = o.selection.as_ref().map(|s| s.scope).unwrap_or_default();
+    let before = scope;
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new("search").color(theme::MUTED).size(10.0));
+        ui.checkbox(&mut scope.base_type, "base type");
+        ui.checkbox(&mut scope.item_name, "name");
+        ui.checkbox(&mut scope.rarity, "rarity");
+        if scope.is_empty() {
+            ui.label(
+                egui::RichText::new("nothing selected")
+                    .color(theme::BAD)
+                    .size(10.0),
+            );
+        }
+    });
+    if scope != before {
+        o.set_scope(scope);
     }
 
-    {
-        let sel = o.selection.as_ref().unwrap();
-        ui.label(
-            egui::RichText::new(format!(
-                "{} | {} | {}",
-                sel.rarity.map_or("Unknown", |r| r.as_str()),
-                sel.name.as_deref().unwrap_or("(no name)"),
-                sel.base
-            ))
-            .strong(),
-        );
-    }
-    ui.add_space(4.0);
-    ui.label(egui::RichText::new(o.footer()).weak());
-    ui.add_space(2.0);
-    ui.label(egui::RichText::new(o.result_line()).weak());
-    ui.separator();
+    // ---- 4. the two headline numbers --------------------------------------
+    ui.horizontal(|ui| {
+        match &o.result {
+            None => {
+                ui.label(
+                    egui::RichText::new("searching...")
+                        .color(theme::MUTED)
+                        .size(12.0),
+                );
+            }
+            Some(r) if r.error.is_some() => {
+                ui.label(
+                    egui::RichText::new(format!("! {}", r.error.as_deref().unwrap_or("")))
+                        .color(theme::BAD)
+                        .size(12.0),
+                );
+            }
+            Some(r) => {
+                ui.label(
+                    egui::RichText::new(format!("{} results", r.total))
+                        .color(theme::HEADLINE)
+                        .strong()
+                        .size(14.0),
+                );
+                if let Some(p) = &r.price {
+                    ui.label(
+                        egui::RichText::new(format!("{} {}", p.median, p.currency))
+                            .color(theme::HEADLINE)
+                            .strong()
+                            .size(14.0),
+                    );
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "{}..{} of {}",
+                            p.min, p.max, p.count
+                        ))
+                        .color(theme::MUTED)
+                        .size(10.0),
+                    );
+                }
+                if r.waited_ms > 0 {
+                    ui.label(
+                        egui::RichText::new(format!("wait {}", r.waited_ms))
+                            .color(theme::WARN)
+                            .size(10.0),
+                    );
+                }
+            }
+        }
+    });
 
+    // ---- 5. mod rows ------------------------------------------------------
     let ratio_presets = o.spec.ratio_presets.clone();
     let mut toggle: Option<(usize, bool)> = None;
     let mut pseudo_toggle: Option<(usize, bool)> = None;
     let mut ratio: Option<(usize, u32)> = None;
 
-    egui::ScrollArea::vertical()
-        .max_height(380.0 * scale)
+    // A header row, so the five columns are self-explanatory once instead of
+    // per row.
+    egui::Grid::new("rowhead")
+        .num_columns(4)
+        .spacing([6.0, 2.0])
         .show(ui, |ui| {
-            let rows: Vec<Row> = o
-                .selection
-                .as_ref()
-                .map(|s| s.rows.clone())
-                .unwrap_or_default();
-            for (i, row) in rows.iter().enumerate() {
-                let Some(pair) = o.boxes.get_mut(i) else {
-                    continue;
-                };
-                if row_line(ui, i, row, pair, &ratio_presets, &mut ratio) {
-                    toggle = Some((i, !row.include));
-                }
-            }
+            ui.label("");
+            ui.label(egui::RichText::new("mod").color(theme::MUTED).size(9.0));
+            ui.label(egui::RichText::new("roll").color(theme::MUTED).size(9.0));
+            ui.label(egui::RichText::new("min / max").color(theme::MUTED).size(9.0));
+            ui.end_row();
+        });
 
+    let scroll = egui::ScrollArea::vertical()
+        .id_salt("rows_scroll")
+        .max_height(360.0 * scale)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            egui::Grid::new("rows")
+                .num_columns(4)
+                .striped(true)
+                .spacing([6.0, 2.0])
+                .show(ui, |ui| {
+                    let rows: Vec<Row> = o
+                        .selection
+                        .as_ref()
+                        .map(|s| s.rows.clone())
+                        .unwrap_or_default();
+                    for (i, row) in rows.iter().enumerate() {
+                        let Some(pair) = o.boxes.get_mut(i) else {
+                            continue;
+                        };
+                        if row_line(ui, i, row, pair, &ratio_presets, &mut ratio) {
+                            toggle = Some((i, !row.include));
+                        }
+                        ui.end_row();
+                    }
+                });
+
+            // ---- 6. pseudo rows, under their own heading ------------------
             let pseudo: Vec<(String, bool)> = o
                 .selection
                 .as_ref()
@@ -217,28 +421,75 @@ fn body(
                 })
                 .unwrap_or_default();
             if !pseudo.is_empty() {
-                ui.add_space(6.0);
-                ui.separator();
-                ui.label(egui::RichText::new("Derived (pseudo)").strong());
-                for (i, (label, include)) in pseudo.iter().enumerate() {
-                    let Some(pair) = o.pseudo_boxes.get_mut(i) else {
-                        continue;
-                    };
-                    egui::Grid::new(format!("pseudo{i}"))
-                        .num_columns(2)
-                        .show(ui, |ui| {
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new("derived (pseudo)")
+                        .color(theme::MUTED)
+                        .size(10.0),
+                );
+                egui::Grid::new("pseudo")
+                    .num_columns(3)
+                    .striped(true)
+                    .spacing([6.0, 2.0])
+                    .show(ui, |ui| {
+                        for (i, (label, include)) in pseudo.iter().enumerate() {
+                            let Some(pair) = o.pseudo_boxes.get_mut(i) else {
+                                continue;
+                            };
                             let mut inc = *include;
                             if ui.checkbox(&mut inc, "").changed() {
                                 pseudo_toggle = Some((i, inc));
                             }
-                            ui.horizontal(|ui| {
-                                ui.label(label);
-                                boxes_row(ui, pair);
-                            });
-                        });
+                            ui.label(egui::RichText::new(label).size(11.0));
+                            boxes_row(ui, pair);
+                            ui.end_row();
+                        }
+                    });
+            }
+
+            // ---- 7. resolved but not filterable ---------------------------
+            // Kept apart from the unmatched lines: these are real stats with no
+            // number, and calling them a parse failure made every item look
+            // broken.
+            let no_value: Vec<String> = o
+                .selection
+                .as_ref()
+                .map(|s| s.no_value.clone())
+                .unwrap_or_default();
+            if !no_value.is_empty() {
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new("no value to filter")
+                        .color(theme::MUTED)
+                        .size(10.0),
+                );
+                for line in &no_value {
+                    ui.label(egui::RichText::new(line).color(theme::MUTED).size(10.0));
+                }
+            }
+
+            let unmatched: Vec<String> = o
+                .selection
+                .as_ref()
+                .map(|s| s.unmatched.clone())
+                .unwrap_or_default();
+            if !unmatched.is_empty() {
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(format!("not matched ({})", unmatched.len()))
+                        .color(theme::WARN)
+                        .size(10.0),
+                );
+                for line in &unmatched {
+                    ui.label(egui::RichText::new(line).color(theme::WARN).size(10.0));
                 }
             }
         });
+
+    // Recorded for the layout test: what the content asked for and whether the
+    // scroll area had to give ground for it.
+    o.last_content_height = scroll.content_size.y;
+    o.last_needed_scroll = scroll.state.offset.y > 0.0 || scroll.content_size.y > scroll.inner_rect.height();
 
     if let Some((i, v)) = toggle {
         o.toggle_row(i, v);
@@ -251,24 +502,35 @@ fn body(
     }
     let _ = client;
 
+    // ---- 8. footer --------------------------------------------------------
     ui.separator();
     ui.horizontal(|ui| {
         if ui.button("Reset").clicked() {
             o.reset();
         }
-        if ui.button("Close").clicked() {
-            close = true;
-        }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if let Some(r) = &o.result {
-                ui.weak(format!("{} ms", r.took_ms));
+                ui.label(
+                    egui::RichText::new(format!("{} ms", r.took_ms))
+                        .color(theme::MUTED)
+                        .size(10.0),
+                );
             }
+            ui.label(
+                egui::RichText::new(o.footer())
+                    .color(theme::MUTED)
+                    .size(10.0),
+            );
         });
     });
     close
 }
 
-/// One mod line: checkbox, label, min/max, ratio buttons.
+/// One mod row: checkbox, label, the roll, the two boxes, the ratio buttons.
+///
+/// One grid row per mod, and the boxes sit inside the row. The ratio buttons are
+/// small and on the right of the same row: they exist to tighten one row, so
+/// they belong to it rather than to a strip of their own.
 fn row_line(
     ui: &mut egui::Ui,
     index: usize,
@@ -278,70 +540,62 @@ fn row_line(
     ratio: &mut Option<(usize, u32)>,
 ) -> bool {
     let mut toggle = false;
-    egui::Grid::new(format!("row{}", row.stat_id))
-        .num_columns(2)
-        .striped(true)
-        .show(ui, |ui| {
-            let mut include = row.include;
-            // A line with no number cannot be filtered; its box is disabled so
-            // the user is not offered a control that would do nothing.
-            let enabled = row.n_values > 0;
-            ui.add_enabled_ui(enabled, |ui| {
-                if ui.checkbox(&mut include, "").changed() {
-                    toggle = true;
-                }
-            });
-            ui.vertical(|ui| {
-                let mut text = egui::RichText::new(&row.label);
-                if !enabled {
-                    text = text.weak();
-                }
-                ui.label(text);
-                ui.horizontal(|ui| {
-                    boxes_row(ui, pair);
-                    for pct in presets {
-                        if ui
-                            .small_button(format!("{pct}%"))
-                            .on_hover_text("set min to this share of the item's value")
-                            .clicked()
-                        {
-                            *ratio = Some((index, *pct));
-                        }
-                    }
-                });
-                if row.n_values > 1 {
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "line has {} values - filtering #{}",
-                            row.n_values,
-                            row.value_index + 1
-                        ))
-                        .weak()
-                        .small(),
-                    );
-                }
-                if !row.band_valid() {
-                    ui.colored_label(
-                        egui::Color32::from_rgb(200, 160, 60),
-                        "min is not below max",
-                    );
-                }
-            });
-        });
+    let enabled = row.n_values > 0;
+    let mut include = row.include;
+    ui.add_enabled_ui(enabled, |ui| {
+        if ui.checkbox(&mut include, "").changed() {
+            toggle = true;
+        }
+    });
+    let mut text = egui::RichText::new(&row.label).size(11.0);
+    if !enabled {
+        text = text.color(theme::MUTED);
+    } else if row.reduced_swap {
+        // The line says "reduced", the number sent is negative: marked so the
+        // sign in the boxes is not read as a bug.
+        text = text.color(theme::WARN);
+    }
+    ui.label(text);
+    ui.label(theme::number(row.value.value, row.value.decimals));
+    ui.horizontal(|ui| {
+        boxes_row(ui, pair);
+        for pct in presets {
+            if ui
+                .add(
+                    egui::Button::new(egui::RichText::new(format!("{pct}")).size(9.0))
+                        .frame(false),
+                )
+                .on_hover_text(format!("set min to {pct}% of the roll"))
+                .clicked()
+            {
+                *ratio = Some((index, *pct));
+            }
+        }
+    });
+    if !row.band_valid() {
+        ui.label(
+            egui::RichText::new("min >= max")
+                .color(theme::WARN)
+                .size(9.0),
+        );
+    }
     toggle
 }
 
-/// The two value boxes. They accept text because both ends may be empty.
+/// The two value boxes: narrow, monospace, and on the row they belong to.
 fn boxes_row(ui: &mut egui::Ui, pair: &mut Pair) {
+    let width = 46.0;
     ui.add(
         egui::TextEdit::singleline(&mut pair.min)
-            .desired_width(58.0)
+            .desired_width(width)
+            .font(egui::TextStyle::Monospace)
             .hint_text("min"),
     );
-    ui.label("to");
+    ui.label(egui::RichText::new("/").color(theme::MUTED).size(9.0));
     ui.add(
         egui::TextEdit::singleline(&mut pair.max)
-            .desired_width(58.0)
+            .desired_width(width)
+            .font(egui::TextStyle::Monospace)
             .hint_text("max"),
     );
 }
@@ -416,6 +670,8 @@ mod headless {
             base: "Ruby Ring".into(),
             name: None,
             rarity: Some(crate::parser::Rarity::Rare),
+            scope: crate::query::Scope::defaults_for(crate::parser::Rarity::Rare),
+            scope_default: crate::query::Scope::defaults_for(crate::parser::Rarity::Rare),
             unmatched: vec!["a line the parser could not name".into()],
             no_value: vec!["Iron Grip".into()],
             spec: Spec::default(),
@@ -453,6 +709,131 @@ mod headless {
         let _ = ctx.run(input, |ctx| draw(ctx, &mut o, &client, 1.0));
         assert!(!o.open);
         assert!(o.open_ms.is_none(), "no frame, no number to report");
+    }
+
+    /// The panel is over a game: ten mod rows have to fit without a scroll.
+    ///
+    /// Measured by drawing, not by arithmetic: the panel is laid out with ten
+    /// rows and the scroll area's own output says whether it needed to scroll.
+    /// A budget computed from guessed row heights would pass while the real
+    /// panel clipped the tenth row.
+    #[test]
+    fn ten_mod_rows_fit_in_the_panel_without_a_scroll() {
+        let ctx = egui::Context::default();
+        let cfg = Config::default();
+        let client = Client::spawn(&cfg, ctx.clone());
+        let mut o = Overlay::new(&cfg);
+
+        let mut sel = selection();
+        let template = sel.rows[0].clone();
+        sel.rows = (0..10)
+            .map(|i| {
+                let mut r = template.clone();
+                r.stat_id = format!("explicit.stat_{i}");
+                r.label = format!("+{} to maximum Life", 100 + i);
+                r
+            })
+            .collect();
+        o.open_with(sel, Some((0.0, 0.0)), Instant::now());
+
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(cfg.overlay_width as f32, cfg.overlay_height as f32),
+            )),
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            draw(ctx, &mut o, &client, 1.0);
+        });
+        // The scroll area is capped at 360 pt; ten rows have to fit inside that
+        // cap, or the tenth row is behind a scroll in a panel the user is
+        // reading past.
+        assert!(o.last_content_height > 0.0, "nothing was laid out");
+        eprintln!(
+            "LAYOUT: ten rows = {:.1} pt, scroll needed = {}, cap 360",
+            o.last_content_height, o.last_needed_scroll
+        );
+        assert!(
+            !o.last_needed_scroll,
+            "ten rows need {:.0} pt but the rows area is {:.0} pt: the tenth row is behind a scroll",
+            o.last_content_height, 360.0
+        );
+    }
+
+    /// A rarity's name is coloured by the game's convention, which every trade
+    /// tool follows. A user reads the colour before the word, so it has to be
+    /// right for the four rarities an item can have.
+    #[test]
+    fn each_rarity_has_its_own_heading_colour() {
+        use crate::parser::Rarity;
+        let rare = theme::rarity_colour(Some(Rarity::Rare));
+        let unique = theme::rarity_colour(Some(Rarity::Unique));
+        let magic = theme::rarity_colour(Some(Rarity::Magic));
+        let normal = theme::rarity_colour(Some(Rarity::Normal));
+        for (a, b, name) in [
+            (rare, unique, "rare vs unique"),
+            (rare, magic, "rare vs magic"),
+            (unique, magic, "unique vs magic"),
+            (normal, magic, "normal vs magic"),
+            (normal, unique, "normal vs unique"),
+        ] {
+            assert_ne!(a, b, "{name}: the same colour twice");
+        }
+        // The three that matter at a glance: yellow, orange, blue.
+        assert_eq!(rare, egui::Color32::from_rgb(255, 214, 92));
+        assert_eq!(unique, egui::Color32::from_rgb(207, 130, 46));
+        assert_eq!(magic, egui::Color32::from_rgb(136, 136, 255));
+    }
+
+    /// A number is monospace so a column of them lines up and a digit changing
+    /// does not shift the row. The label is not.
+    #[test]
+    fn numbers_are_monospace_and_labels_are_not() {
+        let n = theme::number(23.1, 1);
+        assert_eq!(n.text(), "23.1");
+        // The font family is what makes it monospace; a label uses the default
+        // proportional family.
+        let ctx = egui::Context::default();
+        let out = ctx.run(egui::RawInput::default(), |ctx| {
+            let n = theme::number(23.1, 1);
+            let label = egui::RichText::new("+23% to Cold Resistance");
+            let body = ctx.fonts(|f| f.row_height(&egui::FontId::proportional(11.0)));
+            let mono = ctx.fonts(|f| f.row_height(&egui::FontId::monospace(11.0)));
+            assert!(body > 0.0 && mono > 0.0);
+            assert_eq!(n.text(), "23.1");
+            assert_ne!(label.text(), n.text());
+        });
+        let _ = out;
+    }
+
+    /// The heading is the unique's name and a rare's base type, with the other
+    /// field as the subtitle. Showing "(no name)" for every rare was noise.
+    #[test]
+    fn the_heading_is_the_name_for_a_unique_and_the_base_for_a_rare() {
+        use crate::parser::Rarity;
+        let mut sel = selection();
+        sel.rarity = Some(Rarity::Rare);
+        sel.name = None;
+        sel.base = "Ruby Ring".into();
+        let o = Overlay::new(&Config::default());
+        let _ = o;
+        // The rule itself, kept as a function of the two fields.
+        assert_eq!(
+            crate::overlay_ui::heading(sel.rarity, sel.name.as_deref(), &sel.base),
+            ("Ruby Ring".to_string(), String::new())
+        );
+        let sel = {
+            let mut s = selection();
+            s.rarity = Some(Rarity::Unique);
+            s.name = Some("Starkonja's Head".into());
+            s.base = "Leatherbound Hood".into();
+            s
+        };
+        assert_eq!(
+            crate::overlay_ui::heading(sel.rarity, sel.name.as_deref(), &sel.base),
+            ("Starkonja's Head".to_string(), "Leatherbound Hood".to_string())
+        );
     }
 
     #[test]

@@ -148,7 +148,15 @@ pub fn capture_item(cfg: &Config, index: &SharedIndex) -> Result<Selection, Stri
     let first = crate::parser::parse(&cap.text, ix, ItemClass::Other);
     let class = crate::item_class::class_of(&first.base);
     let item = crate::parser::parse(&cap.text, ix, class);
-    let sel = Selection::build(&item, &cfg.query);
+    let mut sel = Selection::build(&item, &cfg.query);
+    // config.toml is the user's file and the panel is the runtime one; a scope
+    // set here is only the starting point, Reset returns to it.
+    if let Some((base, name, rarity)) = cfg.scope_override {
+        sel.scope.base_type = base.unwrap_or(sel.scope.base_type);
+        sel.scope.item_name = name.unwrap_or(sel.scope.item_name);
+        sel.scope.rarity = rarity.unwrap_or(sel.scope.rarity);
+        sel.scope_default = sel.scope;
+    }
     crate::diag::log(&format!(
         "capture {} ms to clipboard, {} rows, {} pseudo, {} unmatched",
         cap.latency_ms,

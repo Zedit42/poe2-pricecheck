@@ -138,15 +138,22 @@ pub fn query_body(sel: &Selection) -> Query {
             }),
     );
 
-    Query {
-        status: Status {
-            option: "online".into(),
-        },
-        // Measured: without `type` the API answers `total: 0` for a stat-only
-        // query, with no error. The base type is what identifies the item.
-        r#type: Some(sel.base.clone()),
-        name: sel.name.clone(),
-        filters: sel.rarity.map(|r| QueryFilters {
+    // Measured: without `type` the API answers `total: 0` for a stat-only
+    // query, with no error. The base type is what identifies the item — which
+    // is why it is on by default and only the user may turn it off.
+    //
+    // Measured 2026-12-13: the masking below has to be applied here, not in the
+    // panel. The body is also built by the CLI and by the tests, and a scope
+    // that only the panel honoured would send one query and show the count of
+    // another.
+    let type_out = sel.scope.base_type.then(|| sel.base.clone());
+    let name_out = if sel.scope.item_name {
+        sel.name.clone()
+    } else {
+        None
+    };
+    let type_filters_out = if sel.scope.rarity {
+        sel.rarity.map(|r| QueryFilters {
             type_filters: TypeFilters {
                 filters: TypeFiltersInner {
                     rarity: RarityOption {
@@ -154,7 +161,18 @@ pub fn query_body(sel: &Selection) -> Query {
                     },
                 },
             },
-        }),
+        })
+    } else {
+        None
+    };
+
+    Query {
+        status: Status {
+            option: "online".into(),
+        },
+        r#type: type_out,
+        name: name_out,
+        filters: type_filters_out,
         stats: vec![StatGroup {
             kind: "and".into(),
             filters,
