@@ -44,7 +44,10 @@ pub fn draw(ctx: &egui::Context, o: &mut Overlay, client: &Client, ui_scale: f32
             // in the tools this replaces.
             let frame = egui::Frame::none()
                 .fill(egui::Color32::from_rgb(24, 25, 28))
-                .stroke(egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(70, 72, 80)))
+                .stroke(egui::Stroke::new(
+                    1.0_f32,
+                    egui::Color32::from_rgb(70, 72, 80),
+                ))
                 .inner_margin(egui::Margin::same(10.0_f32));
             egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
                 body(ui, o, client, ui_scale);
@@ -293,5 +296,113 @@ mod tests {
         );
         let old = Instant::now() - REPEAT_GUARD - std::time::Duration::from_millis(5);
         assert!(debounce_last(Some(old)));
+    }
+}
+
+#[cfg(test)]
+mod headless {
+    use super::*;
+    use crate::config::Config;
+    use crate::overlay::Overlay;
+    use crate::parser::ModSource;
+    use crate::prices::Client;
+    use crate::query::{FilterValue, Row, Selection, Spec};
+
+    fn selection() -> Selection {
+        let mut sel = Selection {
+            rows: vec![
+                Row {
+                    stat_id: "explicit.stat_1".into(),
+                    category: "explicit".into(),
+                    label: "+41(36-40)% to Fire Resistance".into(),
+                    source: ModSource::Explicit,
+                    value: FilterValue::new(41.0, false),
+                    window: None,
+                    n_values: 1,
+                    value_index: 0,
+                    min: Some(29.0),
+                    max: Some(53.0),
+                    include: true,
+                    reduced_swap: false,
+                },
+                Row {
+                    stat_id: "explicit.stat_2".into(),
+                    category: "explicit".into(),
+                    label: "Adds 9(6-10) to 17(12-17) Physical Damage to Attacks".into(),
+                    source: ModSource::Explicit,
+                    value: FilterValue::new(13.0, false),
+                    window: None,
+                    n_values: 2,
+                    value_index: 0,
+                    min: Some(9.0),
+                    max: Some(17.0),
+                    include: false,
+                    reduced_swap: false,
+                },
+            ],
+            pseudo: Vec::new(),
+            base: "Ruby Ring".into(),
+            name: None,
+            rarity: Some(crate::parser::Rarity::Rare),
+            unmatched: vec!["Iron Grip (no value)".into()],
+            spec: Spec::default(),
+        };
+        let _ = &mut sel;
+        sel
+    }
+
+    /// The drawing code must survive a frame with a real selection: a panic
+    /// here is a window that never appears, which no unit test of the state
+    /// would catch.
+    #[test]
+    fn a_frame_with_two_rows_draws_without_panicking() {
+        let ctx = egui::Context::default();
+        let cfg = Config::default();
+        let client = Client::spawn(&cfg, ctx.clone());
+        let mut o = Overlay::new(&cfg);
+        o.open_with(selection(), Some((100.0, 100.0)), Instant::now());
+
+        let input = egui::RawInput::default();
+        let _ = ctx.run(input, |ctx| draw(ctx, &mut o, &client, 1.0));
+
+        assert!(o.open, "a frame without a close request keeps it open");
+        assert!(o.open_ms.is_some(), "the first frame records its latency");
+    }
+
+    #[test]
+    fn a_closed_overlay_draws_nothing_and_costs_nothing() {
+        let ctx = egui::Context::default();
+        let cfg = Config::default();
+        let client = Client::spawn(&cfg, ctx.clone());
+        let mut o = Overlay::new(&cfg);
+
+        let input = egui::RawInput::default();
+        let _ = ctx.run(input, |ctx| draw(ctx, &mut o, &client, 1.0));
+        assert!(!o.open);
+        assert!(o.open_ms.is_none(), "no frame, no number to report");
+    }
+
+    #[test]
+    fn escape_closes_the_panel() {
+        let ctx = egui::Context::default();
+        let cfg = Config::default();
+        let client = Client::spawn(&cfg, ctx.clone());
+        let mut o = Overlay::new(&cfg);
+        o.open_with(selection(), Some((10.0, 10.0)), Instant::now());
+
+        // First frame so the viewport exists, then an Escape press.
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            draw(ctx, &mut o, &client, 1.0)
+        });
+        let mut input = egui::RawInput::default();
+        input.events.push(egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::default(),
+        });
+        let _ = ctx.run(input, |ctx| draw(ctx, &mut o, &client, 1.0));
+        assert!(!o.open, "Escape must close the panel");
     }
 }
