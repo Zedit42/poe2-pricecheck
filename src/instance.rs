@@ -35,6 +35,22 @@ pub struct Guard {
 #[cfg(windows)]
 const MUTEX_NAME: &str = "Local\\poe2-pricecheck-single-instance";
 
+impl Drop for Guard {
+    /// Releases the mutex.
+    ///
+    /// Without this the handle leaked and the name stayed taken for the life of
+    /// the process, so a guard that was dropped still refused the next acquire.
+    /// Caught by CI on Windows: `second_acquire_fails_while_the_first_is_alive`
+    /// failed on the "free again after the guard is dropped" line, a test that
+    /// had passed for weeks because it was only testing a socket.
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        if !self.mutex.is_null() {
+            unsafe { windows_sys::Win32::Foundation::CloseHandle(self.mutex) };
+        }
+    }
+}
+
 impl Guard {
     /// The port this guard holds, so a caller can report it.
     pub fn port(&self) -> u16 {
@@ -132,6 +148,10 @@ mod tests {
         panic!("eight ports in a row were taken by something else");
     }
 
+    /// On Windows this exercises the mutex, not the port: the port is taken as
+    /// a second line and a failure to bind it is not a refusal. The property
+    /// under test is the same either way, which is why the test is not
+    /// duplicated per platform.
     #[test]
     fn second_acquire_fails_while_the_first_is_alive() {
         let first = guard_that_holds_something();

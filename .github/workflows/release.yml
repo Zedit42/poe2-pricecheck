@@ -83,6 +83,12 @@ jobs:
             throw "Cargo.lock is out of date; run cargo update -p poe2-pricecheck"
           }
 
+      # A published binary is what a user downloads, so the tests run here too.
+      # Measured 2026-12-11: the build job failed on a Windows-only test while
+      # this job published the executable anyway, because it never ran them.
+      - name: Tests
+        run: cargo test --all-targets --locked
+
       - name: Release build (static CRT)
         run: cargo build --release --locked
 
