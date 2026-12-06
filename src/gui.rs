@@ -98,6 +98,8 @@ pub struct Ui {
     /// The demo path opens the panel with `began = now`, so its latency is
     /// meaningless. Flagged so the log cannot be read as a measurement.
     demo_open: bool,
+    /// When the event loop came up, for the frame log.
+    opened_at: Instant,
 }
 
 impl Ui {
@@ -116,7 +118,11 @@ impl Ui {
 
         let tray = if tray_visible {
             match Tray::install(signals.clone(), &cfg.hotkey_label()) {
-                Ok(t) => Some(t),
+                Ok(t) => {
+                    // "created" is not the same as "in the tray": ask the shell.
+                    t.probe("immediately after creation");
+                    Some(t)
+                }
                 Err(e) => {
                     diag::log(&format!("tray install failed: {e}"));
                     None
@@ -128,7 +134,16 @@ impl Ui {
 
         let (hotkey, hotkey_error) =
             match crate::hotkey::Binding::register(&cfg.hotkey, &cfg.hotkey_modifiers) {
-                Ok(b) => (Some(b), None),
+                Ok(b) => {
+                    diag::log(&format!(
+                        "hotkey registered: {} mods={:?} code={:?} id={}",
+                        cfg.hotkey_label(),
+                        cfg.hotkey_modifiers,
+                        b.code(),
+                        b.id()
+                    ));
+                    (Some(b), None)
+                }
                 Err(e) => {
                     diag::log(&format!("hotkey registration failed: {e}"));
                     (None, Some(e.to_string()))
@@ -163,6 +178,13 @@ impl Ui {
                     match rx.recv() {
                         Ok(e) => {
                             if e.state() == global_hotkey::HotKeyState::Pressed {
+                                // Logged on the listener thread, before the
+                                // repaint request: if this line appears and no
+                                // frame follows, the event loop is asleep.
+                                diag::log(&format!(
+                                    "hotkey pressed (id={}), frame requested",
+                                    e.id
+                                ));
                                 flag.store(true, std::sync::atomic::Ordering::SeqCst);
                                 ctx.request_repaint();
                             }
@@ -195,6 +217,7 @@ impl Ui {
                 frames: 0,
                 demo: None,
                 demo_open: false,
+                opened_at: Instant::now(),
             },
             tx,
             action_rx,
@@ -338,7 +361,10 @@ impl Ui {
         if let Some(tray) = &mut self.tray {
             let want = self.app.tray_state();
             if tray.state() != want {
-                let _ = tray.set_state(want);
+                match tray.set_state(want) {
+                    Ok(()) => diag::log(&format!("tray state: {want:?}")),
+                    Err(e) => diag::log(&format!("tray state update failed: {e}")),
+                }
             }
         }
     }
@@ -354,6 +380,15 @@ impl eframe::App for Ui {
         // includes the tray thread, the hotkey thread and the price thread.
 
         self.frames += 1;
+        if self.frames <= 5 {
+            // With no visible window there is nothing else to look at, so the
+            // frame count is the only evidence that the loop is alive.
+            diag::log(&format!(
+                "frame {} painted, {:.0} ms since start",
+                self.frames,
+                self.opened_at.elapsed().as_secs_f64() * 1000.0
+            ));
+        }
         if self.frames == 2 {
             // eframe calls `set_visible(true)` after the first painted frame.
             // The root window is not part of the interface, so it goes back
@@ -382,6 +417,10 @@ impl eframe::App for Ui {
             self.style_done = true;
             let n = crate::win_style::apply();
             diag::log(&format!("tool window style applied to {n} window(s)"));
+            // The shell may need a moment; ask again now that the loop has run.
+            if let Some(t) = &self.tray {
+                t.probe("after the first frames");
+            }
         }
 
         let scale = ctx.pixels_per_point();
@@ -408,6 +447,15 @@ impl eframe::App for Ui {
         // costs no frames at all.
         if let Some(d) = panels_ui::draw_tip(ctx, &mut self.app, &mut self.panels) {
             let save = matches!(d, Dismissal::NeverAgain);
+            diag::log(&format!(
+                "first-run screen dismissed (box {}), preference {}",
+                if self.app.tip.dont_show_again {
+                    "ticked"
+                } else {
+                    "not ticked"
+                },
+                if save { "saved" } else { "not saved" }
+            ));
             if save {
                 let s = crate::settings::Settings { show_tip: false };
                 if let Err(e) = crate::settings::save(&s) {

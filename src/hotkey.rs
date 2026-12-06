@@ -155,6 +155,16 @@ impl Binding {
         Ok(Binding { hotkey, manager })
     }
 
+    /// The key code, for the log.
+    pub fn code(&self) -> Code {
+        self.hotkey.key
+    }
+
+    /// What Windows registered, so two installs can be compared from the log.
+    pub fn id(&self) -> u32 {
+        self.hotkey.id()
+    }
+
     /// Blocks until the hotkey is pressed. Polls the event channel; the poll
     /// interval only decides how late a press is noticed, not whether it is.
     pub fn wait_for_press(&self, poll: std::time::Duration) -> Result<()> {

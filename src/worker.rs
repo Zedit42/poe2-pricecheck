@@ -70,10 +70,17 @@ fn launch(
         .collect();
 
     if !missing.is_empty() {
+        crate::diag::log(&format!(
+            "data download started: {} file(s) missing ({})",
+            missing.len(),
+            missing.join(", ")
+        ));
         let _ = tx.send(Msg::Stage(Stage::Downloading {
             done: 0,
             of: missing.len(),
         }));
+        let began = Instant::now();
+        let mut bytes = 0u64;
         let client = http::Client::new(&cfg.user_agent);
         for (i, name) in missing.iter().enumerate() {
             let url = cache::url_for(name).ok_or("unknown data file")?;
@@ -87,11 +94,19 @@ fn launch(
             cache
                 .write(name, &res.body)
                 .map_err(|e| format!("{name}: {e}"))?;
+            bytes += res.body.len() as u64;
+            crate::diag::log(&format!("data file {name}: {} bytes", res.body.len()));
             let _ = tx.send(Msg::Stage(Stage::Downloading {
                 done: i + 1,
                 of: missing.len(),
             }));
         }
+        crate::diag::log(&format!(
+            "data download finished: {} file(s), {:.0} KB, {:.1} s",
+            missing.len(),
+            bytes as f64 / 1024.0,
+            began.elapsed().as_secs_f64()
+        ));
     }
 
     // Build the index once. A parse failure here means the downloaded file is
@@ -104,6 +119,7 @@ fn launch(
         }
     }
 
+    crate::diag::log("data ready, index built");
     let _ = tx.send(Msg::Stage(Stage::Ready));
     Ok(())
 }

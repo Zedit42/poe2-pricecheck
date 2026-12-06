@@ -164,6 +164,18 @@ impl Tray {
             .build()
             .map_err(|e| format!("tray icon: {e}"))?;
 
+        // `build()` returning Ok only means the crate did not see an error.
+        // On Windows the crate calls `Shell_NotifyIconW(NIM_ADD)` and *ignores*
+        // its result (tray-icon 0.24, `platform_impl/windows/mod.rs:153`), so a
+        // refused icon still looks like a success. `rect()` is the only public
+        // call that asks the shell whether the icon is really there:
+        // `Shell_NotifyIconGetRect` returns S_OK only for an icon the shell
+        // knows about.
+        crate::diag::log(&format!(
+            "tray icon created (hwnd={:#x})",
+            window_handle_of(&icon)
+        ));
+
         let (open_id, quit_id) = (open.id().clone(), quit.id().clone());
 
         // Menu events arrive on the platform's menu thread. They only set
@@ -224,9 +236,42 @@ impl Tray {
         Ok(())
     }
 
+    /// Asks the shell whether the icon is really in the tray and logs the
+    /// answer. `None` from `rect()` means the shell does not know the icon,
+    /// which is the visible-nothing failure the log has to catch.
+    pub fn probe(&self, when: &str) -> bool {
+        match self.icon.rect() {
+            Some(r) => {
+                crate::diag::log(&format!(
+                    "tray icon in tray ({when}): x={:.0} y={:.0} w={} h={}",
+                    r.position.x, r.position.y, r.size.width, r.size.height
+                ));
+                true
+            }
+            None => {
+                crate::diag::log(&format!(
+                    "tray icon NOT IN TRAY ({when}): Shell_NotifyIconGetRect failed"
+                ));
+                false
+            }
+        }
+    }
+
     pub fn is_attached(&self) -> bool {
         !self.menu.items().is_empty() && self.hotkey.text().starts_with("Hotkey:")
     }
+}
+
+/// The icon's own hidden window, for the log. Zero off Windows, where the
+/// tray is a status item rather than a window.
+#[cfg(windows)]
+fn window_handle_of(icon: &tray_icon::TrayIcon) -> isize {
+    icon.window_handle() as isize
+}
+
+#[cfg(not(windows))]
+fn window_handle_of(_icon: &tray_icon::TrayIcon) -> isize {
+    0
 }
 
 fn short_status(state: State) -> &'static str {

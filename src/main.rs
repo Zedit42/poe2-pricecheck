@@ -78,26 +78,56 @@ fn start_app(demo: Option<Selection>, quit_after: Option<std::time::Duration>) -
         }
     };
 
+    // The log path is the first thing anybody needs when the window is not
+    // there to look at, so it goes into the log itself, once, before anything
+    // else can fail.
+    if let Some(p) = poe2_pricecheck_lib::diag::log_path() {
+        poe2_pricecheck_lib::diag::trim(&p, 256 * 1024, 2000);
+        poe2_pricecheck_lib::diag::log(&format!("log file: {}", p.display()));
+    } else {
+        eprintln!("no log file: no configuration directory");
+    }
+
+    poe2_pricecheck_lib::diag::log(&format!(
+        "start, version {}, hotkey {}, platform {}",
+        env!("CARGO_PKG_VERSION"),
+        cfg.hotkey_label(),
+        std::env::consts::OS
+    ));
+
     // One instance only: a second copy would fight over the hotkey.
+    // The refusal is a log line as well as a message: on Windows there is no
+    // console, so a silent `exit(0)` would look like the program did nothing.
     let Some(_guard) =
         poe2_pricecheck_lib::instance::acquire(poe2_pricecheck_lib::instance::DEFAULT_PORT)
     else {
+        poe2_pricecheck_lib::diag::log(&format!(
+            "single instance: port {} already held, this launch exits",
+            poe2_pricecheck_lib::instance::DEFAULT_PORT
+        ));
         eprintln!(
             "{}",
             poe2_pricecheck_lib::diag::Problem::AlreadyRunning.message()
         );
         std::process::exit(0);
     };
+    poe2_pricecheck_lib::diag::log(&format!(
+        "single instance: guard acquired on port {}",
+        poe2_pricecheck_lib::instance::DEFAULT_PORT
+    ));
 
     let settings = poe2_pricecheck_lib::settings::load();
-    if let Some(p) = poe2_pricecheck_lib::diag::log_path() {
-        poe2_pricecheck_lib::diag::trim(&p, 256 * 1024, 2000);
+    match poe2_pricecheck_lib::settings::path() {
+        Some(p) => poe2_pricecheck_lib::diag::log(&format!(
+            "settings: show_tip={} ({})",
+            settings.show_tip,
+            p.display()
+        )),
+        None => poe2_pricecheck_lib::diag::log(&format!(
+            "settings: show_tip={} (no state file)",
+            settings.show_tip
+        )),
     }
-    poe2_pricecheck_lib::diag::log(&format!(
-        "start, version {}, hotkey {}",
-        env!("CARGO_PKG_VERSION"),
-        cfg.hotkey_label()
-    ));
 
     if let Err(e) = poe2_pricecheck_lib::gui::run_with(cfg, settings.show_tip, demo, quit_after) {
         poe2_pricecheck_lib::diag::log(&format!("window: {e}"));

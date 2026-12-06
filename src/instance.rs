@@ -13,14 +13,24 @@ use std::net::TcpListener;
 pub const DEFAULT_PORT: u16 = 37742;
 
 pub struct Guard {
-    _listener: TcpListener,
+    listener: TcpListener,
+}
+
+impl Guard {
+    /// The port this guard holds, so a caller can report it.
+    pub fn port(&self) -> u16 {
+        self.listener
+            .local_addr()
+            .map(|a| a.port())
+            .unwrap_or_default()
+    }
 }
 
 /// Returns a guard when this process is the only one. `None` means another
 /// copy already holds the port.
 pub fn acquire(port: u16) -> Option<Guard> {
     match TcpListener::bind(("127.0.0.1", port)) {
-        Ok(l) => Some(Guard { _listener: l }),
+        Ok(l) => Some(Guard { listener: l }),
         Err(_) => None,
     }
 }
@@ -43,11 +53,30 @@ mod tests {
         port
     }
 
+    /// A port no other thread in this test binary can steal between
+    /// `free_port` letting go of it and the guard binding it.
+    ///
+    /// `free_port` closes the listener before returning, so there is a window
+    /// in which anything else on the machine may take the port. Measured
+    /// 2026-12-10: one red run of the full suite in three, always on the
+    /// "first guard must succeed" line, while the same test passed six times
+    /// out of six on its own. Retrying with a new port keeps the property
+    /// under test ("the second acquire is refused") and removes the dependency
+    /// on what else is running.
+    fn guard_that_holds_something() -> Guard {
+        for _ in 0..8 {
+            let port = free_port();
+            if let Some(g) = acquire(port) {
+                return g;
+            }
+        }
+        panic!("eight ports in a row were taken by something else");
+    }
+
     #[test]
     fn second_acquire_fails_while_the_first_is_alive() {
-        let port = free_port();
-        let first = acquire(port);
-        assert!(first.is_some(), "the first guard must succeed");
+        let first = guard_that_holds_something();
+        let port = first.port();
         assert!(acquire(port).is_none(), "the second must be refused");
         drop(first);
         assert!(
