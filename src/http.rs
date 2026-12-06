@@ -13,6 +13,10 @@ pub struct Response {
     pub status: u16,
     pub body: String,
     pub ratelimits: RateLimits,
+    /// `Retry-After`, in seconds. Measured: a 429 carries **no** rate limit
+    /// headers at all, only this one, so a block can be learned from nowhere
+    /// else.
+    pub retry_after_secs: Option<u64>,
 }
 
 pub struct Client {
@@ -68,11 +72,13 @@ impl Client {
                     r.header("x-rate-limit-ip"),
                     r.header("x-rate-limit-ip-state"),
                 );
+                let retry = retry_after(&r);
                 let body = r.into_string().map_err(|e| e.to_string())?;
                 Ok(Response {
                     status,
                     body,
                     ratelimits: rl,
+                    retry_after_secs: retry,
                 })
             }
             // ureq returns Err for 4xx/5xx, but the headers and body are still
@@ -83,16 +89,24 @@ impl Client {
                     r.header("x-rate-limit-ip"),
                     r.header("x-rate-limit-ip-state"),
                 );
+                let retry = retry_after(&r);
                 let body = r.into_string().unwrap_or_default();
                 Ok(Response {
                     status,
                     body,
                     ratelimits: rl,
+                    retry_after_secs: retry,
                 })
             }
             Err(ureq::Error::Transport(t)) => Err(format!("transport error: {t}")),
         }
     }
+}
+
+/// Reads `Retry-After` as whole seconds. An HTTP-date form is legal but was
+/// never observed here; it is ignored rather than guessed at.
+fn retry_after(r: &ureq::Response) -> Option<u64> {
+    r.header("retry-after")?.trim().parse::<u64>().ok()
 }
 
 #[cfg(test)]

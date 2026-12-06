@@ -1,10 +1,22 @@
 //! Parses the GGG trade API rate limit headers.
 //!
-//! Format: `X-Rate-Limit-<rule>: <max>:<window_s>:<penalty_s>,<max>:<...>,...`
-//! State:  `X-Rate-Limit-<rule>-State: <used>:<window_s>:<active_penalty_s>,...`
+//! Format: `X-Rate-Limit-Ip: <max>:<window_s>:<penalty_s>,<max>:<...>,...`
+//! State:  `X-Rate-Limit-Ip-State: <used>:<window_s>:<active_penalty_s>,...`
 //!
 //! Rules and state arrive in the same order. This module never sends a
 //! request; it only reads the headers and decides whether to wait.
+//!
+//! The two numbers mean different things and must not be confused:
+//!
+//!   `penalty_s`         how long the IP is blocked *if* this window is
+//!                       exceeded. A property of the rule.
+//!   `active_penalty_s`  how long the block still lasts, right now. Zero
+//!                       unless a request was actually refused.
+//!
+//! Measured (2026-12-06): with `used == max` the state reads `5:10:0`, i.e.
+//! the window is full but `active_penalty_s` is 0 and the next request is
+//! served as soon as the window rolls over. Treating `used == max` as a
+//! penalty made the client sleep 60 s instead of the ~9 s the window needed.
 
 use std::time::Duration;
 
@@ -12,8 +24,11 @@ use std::time::Duration;
 pub struct Rule {
     pub max: u32,
     pub window_secs: u64,
+    /// Block duration if this window is exceeded. A property of the rule.
     pub penalty_secs: u64,
     pub used: u32,
+    /// Block duration still in effect. Zero unless a request was refused.
+    pub active_penalty_secs: u64,
 }
 
 impl Rule {
@@ -21,8 +36,15 @@ impl Rule {
         self.max.saturating_sub(self.used)
     }
 
+    /// The window is full. Not a block: the next request waits for the oldest
+    /// hit to leave the window.
     pub fn exhausted(&self) -> bool {
         self.used >= self.max
+    }
+
+    /// The IP is blocked right now. This, and only this, costs a penalty.
+    pub fn blocked(&self) -> bool {
+        self.active_penalty_secs > 0
     }
 }
 
@@ -51,12 +73,13 @@ impl RateLimits {
 
         let mut rules = Vec::with_capacity(limits.len());
         for (i, (max, window, penalty)) in limits.iter().enumerate() {
-            let used = states.get(i).map(|s| s.0).unwrap_or(0);
+            let state = states.get(i);
             rules.push(Rule {
                 max: *max as u32,
                 window_secs: *window,
                 penalty_secs: *penalty,
-                used: used as u32,
+                used: state.map(|s| s.0 as u32).unwrap_or(0),
+                active_penalty_secs: state.map(|s| s.2).unwrap_or(0),
             });
         }
 
@@ -70,12 +93,14 @@ impl RateLimits {
         self.rules.is_empty()
     }
 
-    /// If any rule is exhausted, suggests waiting for its penalty duration.
+    /// How long the server says we are blocked. `None` when we are not: a full
+    /// window is not a block, and `active_penalty_secs` is the only field that
+    /// says otherwise.
     pub fn suggested_wait(&self) -> Option<Duration> {
         self.rules
             .iter()
-            .filter(|r| r.exhausted())
-            .map(|r| Duration::from_secs(r.penalty_secs.max(1)))
+            .filter(|r| r.blocked())
+            .map(|r| Duration::from_secs(r.active_penalty_secs.max(1)))
             .max()
     }
 
@@ -136,11 +161,20 @@ mod tests {
     }
 
     #[test]
-    fn exhausted_rule_yields_a_wait() {
+    fn a_full_window_is_not_a_block() {
+        // Measured: `5:10:0` means the window holds five of five, and the
+        // third field is 0, so nothing is being blocked.
         let rl = RateLimits::parse(None, Some("5:10:60,15:60:300"), Some("5:10:0,3:60:0"));
         assert!(rl.rules[0].exhausted());
-        assert!(!rl.rules[1].exhausted());
-        assert_eq!(rl.suggested_wait(), Some(Duration::from_secs(60)));
+        assert!(!rl.rules[0].blocked());
+        assert_eq!(rl.suggested_wait(), None, "a full window costs no penalty");
+    }
+
+    #[test]
+    fn an_active_penalty_is_reported() {
+        let rl = RateLimits::parse(None, Some("5:10:60"), Some("5:10:47"));
+        assert!(rl.rules[0].blocked());
+        assert_eq!(rl.suggested_wait(), Some(Duration::from_secs(47)));
     }
 
     #[test]

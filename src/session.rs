@@ -21,6 +21,13 @@ use crate::query::Selection;
 use crate::trade::{self, Listing, SearchResult};
 use std::time::{Duration, Instant};
 
+/// Added to every wait. The server counts a request when it arrives; this
+/// client records it when it is sent, and a response takes 200-400 ms to come
+/// back. Without a margin the window opens slightly before the server's does
+/// and the last request of a burst comes back as HTTP 429. Measured: a 12
+/// request burst overran by one without it.
+const SAFETY: Duration = Duration::from_millis(600);
+
 /// The body actually sent: `sort` is a sibling of `query`, not a field inside
 /// it. Getting this wrong returns 400 "Invalid query".
 pub fn search_body(sel: &Selection) -> String {
@@ -79,18 +86,28 @@ impl Session {
         };
         let wait = governor.wait(now);
         if !wait.is_zero() {
-            self.waited += wait;
-            std::thread::sleep(wait);
+            let total = wait + SAFETY;
+            self.waited += total;
+            std::thread::sleep(total);
         }
-        let started = Instant::now();
         let res = send(&self.client)?;
         let governor = match which {
             Which::Search => &mut self.search,
             Which::Fetch => &mut self.fetch,
         };
-        governor.record(started);
+        // Recorded on arrival, not on send: the server counted it when it got
+        // there, which is later than when we posted it. Later is the safe side.
+        governor.record(Instant::now());
         // Follow the server, never a local copy of the policy.
         governor.observe(&res.ratelimits.rules, Instant::now());
+        // A 429 carries no rate limit headers, only `Retry-After`. Without
+        // this the governor would retry immediately and be refused again,
+        // which is how a twelve request burst turned into twelve refusals.
+        if res.status == 429 {
+            if let Some(secs) = res.retry_after_secs {
+                governor.block_for(Duration::from_secs(secs), Instant::now());
+            }
+        }
         Ok(res)
     }
 
@@ -203,6 +220,23 @@ mod tests {
         let e = s.search("https://example.invalid/x", &sel).unwrap_err();
         assert!(e.contains("nothing selected"), "{e}");
         assert_eq!(s.waited, Duration::ZERO, "no wait for a refused request");
+    }
+
+    #[test]
+    fn a_429_teaches_the_governor_the_block_from_retry_after() {
+        // The response carries no rate limit headers, so the block comes from
+        // `Retry-After` alone. Modelled here without a network call: the
+        // governor is told what the client would have told it.
+        let mut s = Session::new("poe2-pricecheck-test/0.0 (contact: test)");
+        s.search.block_for(Duration::from_secs(509), Instant::now());
+        assert!(
+            s.search.wait(Instant::now()) >= Duration::from_secs(500),
+            "the block must be visible to the next request"
+        );
+        assert!(
+            s.fetch.wait(Instant::now()).is_zero(),
+            "a search block must not block a fetch"
+        );
     }
 
     #[test]

@@ -59,23 +59,47 @@ impl Governor {
                     break;
                 }
             }
-            // The server may know about requests we did not send.
+            // The server may know about requests we did not send: another
+            // program, or an earlier run of this one. Their timestamps are
+            // unknown, so they are placed at `now` — the worst case. Assuming
+            // they are old would let this client overrun the window and earn a
+            // real block, which costs far more than the seconds saved.
             if r.used as usize > self.hits[i].len() {
                 let missing = r.used as usize - self.hits[i].len();
-                for k in 0..missing {
-                    // Spread them over the window so they expire realistically.
-                    let age = window.mul_f64((k + 1) as f64 / (missing + 1) as f64);
-                    self.hits[i].push_front(now.checked_sub(age).unwrap_or(now));
+                for _ in 0..missing {
+                    self.hits[i].push_front(now);
                 }
             }
-            if r.exhausted() {
-                let wait = Duration::from_secs(r.penalty_secs.max(1));
+            // Only an active penalty blocks. A full window (`used == max`)
+            // resolves when the oldest hit leaves it, which `wait()` computes
+            // from the sliding window itself.
+            if r.blocked() {
+                let wait = Duration::from_secs(r.active_penalty_secs.max(1));
                 let until = now + wait;
                 self.penalty_until = Some(match self.penalty_until {
                     Some(prev) if prev > until => prev,
                     _ => until,
                 });
             }
+        }
+    }
+
+    /// Applies a block the server reported out of band. A 429 carries no rate
+    /// limit headers, only `Retry-After`, so this is the only way the governor
+    /// can learn about a block it earned elsewhere.
+    pub fn block_for(&mut self, wait: Duration, now: Instant) {
+        let until = now + wait;
+        self.penalty_until = Some(match self.penalty_until {
+            Some(prev) if prev > until => prev,
+            _ => until,
+        });
+    }
+
+    /// Remaining block, for reporting.
+    pub fn blocked_for(&self, now: Instant) -> Duration {
+        match self.penalty_until {
+            Some(until) if until > now => until - now,
+            _ => Duration::ZERO,
         }
     }
 
@@ -158,24 +182,28 @@ mod tests {
                 window_secs: 10,
                 penalty_secs: 60,
                 used: 0,
+                active_penalty_secs: 0,
             },
             Rule {
                 max: 15,
                 window_secs: 60,
                 penalty_secs: 300,
                 used: 0,
+                active_penalty_secs: 0,
             },
             Rule {
                 max: 30,
                 window_secs: 300,
                 penalty_secs: 1800,
                 used: 0,
+                active_penalty_secs: 0,
             },
             Rule {
                 max: 600,
                 window_secs: 21600,
                 penalty_secs: 3600,
                 used: 0,
+                active_penalty_secs: 0,
             },
         ]
     }
@@ -218,6 +246,7 @@ mod tests {
         let t0 = Instant::now();
         let mut rules = search_rules();
         rules[0].used = 5;
+        rules[0].active_penalty_secs = 60;
         g.observe(&rules, t0);
         let wait = g.wait(t0);
         assert_eq!(wait, Duration::from_secs(60), "the first penalty applies");
@@ -233,6 +262,7 @@ mod tests {
                 window_secs: 4,
                 penalty_secs: 10,
                 used: 12,
+                active_penalty_secs: 10,
             }],
             t0,
         );
@@ -256,6 +286,53 @@ mod tests {
     }
 
     #[test]
+    fn an_out_of_band_block_is_honoured() {
+        // Measured: a 429 from the search endpoint carries no rate limit
+        // headers at all, only `Retry-After: 509`.
+        let mut g = Governor::new("trade-search-request-limit");
+        let t0 = Instant::now();
+        g.observe(&search_rules(), t0);
+        g.block_for(Duration::from_secs(509), t0);
+        assert_eq!(g.wait(t0), Duration::from_secs(509));
+        assert_eq!(
+            g.wait(t0 + Duration::from_secs(500)),
+            Duration::from_secs(9)
+        );
+        assert!(g.wait(t0 + Duration::from_secs(510)).is_zero());
+    }
+
+    #[test]
+    fn a_longer_block_wins_over_a_shorter_one() {
+        let mut g = Governor::new("search");
+        let t0 = Instant::now();
+        g.block_for(Duration::from_secs(30), t0);
+        g.block_for(Duration::from_secs(10), t0);
+        assert_eq!(g.wait(t0), Duration::from_secs(30), "never shorten a block");
+    }
+
+    #[test]
+    fn a_full_window_waits_for_the_window_not_the_penalty() {
+        // Measured behaviour: five searches in ten seconds makes the window
+        // read `5:10:0`. The next request waits for the oldest hit to leave
+        // the window (~10 s), not for the 60 s penalty, because no request was
+        // refused.
+        let mut g = Governor::new("trade-search-request-limit");
+        let t0 = Instant::now();
+        let mut rules = search_rules();
+        rules[0].used = 5;
+        g.observe(&rules, t0);
+        let wait = g.wait(t0);
+        assert!(
+            wait <= Duration::from_secs(10),
+            "a full window must cost the window, not the penalty: {wait:?}"
+        );
+        assert!(
+            wait > Duration::from_secs(8),
+            "the oldest hit still has most of the window left: {wait:?}"
+        );
+    }
+
+    #[test]
     fn fetch_and_search_policies_do_not_share_a_budget() {
         let t0 = Instant::now();
         let mut s = Governor::new("trade-search-request-limit");
@@ -267,6 +344,7 @@ mod tests {
                 window_secs: 4,
                 penalty_secs: 10,
                 used: 0,
+                active_penalty_secs: 0,
             }],
             t0,
         );

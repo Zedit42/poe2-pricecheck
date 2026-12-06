@@ -1,0 +1,93 @@
+//! Live rate limit measurement. Ignored by default: it talks to the real API.
+//!
+//! Run with:
+//!   cargo test --test live_ratelimit -- --ignored --nocapture
+//!
+//! What it shows: the search policy allows five requests per ten seconds.
+//! Without a governor, a burst of twelve gets HTTP 200 with
+//! `{"error":{"code":3,"message":"Rate limit exceeded"}}` (measured
+//! 2026-12-06, before `session::Session` existed). With the governor in the
+//! path, the same burst is spread over the windows and no request is refused.
+
+use poe2_pricecheck_lib::config;
+use poe2_pricecheck_lib::index::Index;
+use poe2_pricecheck_lib::item_class;
+use poe2_pricecheck_lib::parser::{self, ItemClass};
+use poe2_pricecheck_lib::query::{Selection, Spec};
+use poe2_pricecheck_lib::session::Session;
+use poe2_pricecheck_lib::stats::Root;
+use std::time::Instant;
+
+const BURST: usize = 12;
+
+#[test]
+#[ignore = "talks to the live trade API"]
+fn a_burst_of_twelve_searches_is_throttled_instead_of_refused() {
+    let body = std::fs::read_to_string("tests/corpus/stats-full.json").unwrap();
+    let root = Root::parse(&body).unwrap();
+    let ix = Index::build(&root);
+    let text = std::fs::read_to_string("tests/corpus/clipboard/rare-belts-golem-bond.txt").unwrap();
+    let first = parser::parse(&text, &ix, ItemClass::Other);
+    let item = parser::parse(&text, &ix, item_class::class_of(&first.base));
+    let mut sel = Selection::build(&item, &Spec::default());
+    for r in &mut sel.rows {
+        r.include = true;
+    }
+
+    let cfg = config::Config::default();
+    let url = cfg.search_path();
+    let mut session = Session::new(&cfg.user_agent);
+
+    let mut refused = 0usize;
+    let mut ok = 0usize;
+    let mut totals = Vec::new();
+    let start = Instant::now();
+
+    for i in 0..BURST {
+        let t = Instant::now();
+        match session.search(&url, &sel) {
+            Ok(r) => {
+                ok += 1;
+                totals.push(r.total);
+                println!(
+                    "  [{:>2}] ok      total={:<6} {:>6} ms",
+                    i + 1,
+                    r.total,
+                    t.elapsed().as_millis()
+                );
+            }
+            Err(e) => {
+                refused += 1;
+                println!("  [{:>2}] REFUSED {}", i + 1, e);
+            }
+        }
+    }
+
+    let elapsed = start.elapsed();
+    println!(
+        "\nburst {}: {} ok, {} refused, {} s elapsed, {} ms waited for windows",
+        BURST,
+        ok,
+        refused,
+        elapsed.as_secs(),
+        session.waited.as_millis()
+    );
+    println!(
+        "remaining in the tightest window: search {:?} / fetch {:?}",
+        session.search_remaining(),
+        session.fetch_remaining()
+    );
+
+    assert_eq!(
+        refused, 0,
+        "the governor must not let the policy be exceeded: {refused} of {BURST} refused"
+    );
+    assert_eq!(ok, BURST);
+    // Five per ten seconds for twelve requests means at least two full windows
+    // of waiting: the burst cannot finish instantly.
+    assert!(
+        session.waited.as_millis() >= 10_000,
+        "a 12 request burst must wait for at least two 10 s windows, waited {:?}",
+        session.waited
+    );
+}
