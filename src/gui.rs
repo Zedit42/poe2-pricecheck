@@ -1089,7 +1089,13 @@ impl eframe::App for Ui {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         // Quitting is the tray menu or the worker's Quit action. There is no
-        // window to close.
+        // window to close. A window still open at this point has choices in it
+        // that were applied to the running tool but never written down:
+        // measured 2026-12-15 on the measurement path, where `--quit-after`
+        // ends the process and the file was left unwritten.
+        if self.settings_open {
+            self.close_settings();
+        }
     }
 }
 
