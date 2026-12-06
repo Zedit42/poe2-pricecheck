@@ -27,6 +27,23 @@ both symptoms.
 
 ## Overlay
 
+### What the first Windows runs of the no-window build showed, and what fixed it
+
+Measured 2026-12-11 on Windows, from logs, before this round of fixes:
+
+| symptom | cause | fix, and how it is verified |
+|---|---|---|
+| No window, no tray icon, no hotkey. Only way out was Task Manager | The root window was created with `with_visible(false)`. Windows sends `WM_PAINT` only to visible windows, so eframe never drew a frame and every wake-up (hotkey, tray click, price answer) was queued and dropped | Root window is now visible, 1x1, at -32000,-32000. **Verified**: the log shows `frame 1..5 painted` and the hotkey press that follows it |
+| `tool window style applied to 0 window(s)` on every launch | The enumeration skipped invisible windows, and the root window is hidden at that point | The handle from `CreationContext` is used for the root (`apply_root`), and the enumeration no longer skips hidden windows. **Verified** on the next Windows run |
+| Tray `Quit` did nothing | **Not diagnosed.** `ViewportCommand::Close` is not a dead end: measured on macOS the loop ends one frame later. So either the menu click never reached the flag, or the flag was never read by a frame | Both routes are now taken (the command and a native `WM_CLOSE`) and both hops are logged: `tray quit clicked`, `shutting down (tray quit)`, `posted WM_CLOSE ... yes/no`. **Which hop failed will be visible in the next Windows log** |
+| Several copies stayed alive | `TcpListener::bind` on Windows succeeds unless the first socket used `SO_EXCLUSIVEADDRUSE`, which Rust does not set | Named mutex (`CreateMutexW` + `ERROR_ALREADY_EXISTS`) on Windows; the socket is kept as a second line. **Unverified until the next Windows run** |
+| The first-run screen could be dismissed and never found again | There was no other screen | Tray → `Show status` opens a panel with the state, hotkey, data, last capture and log path. **Unverified until the next Windows run** |
+
+**Still open from that list.** The panel was never seen on Windows, so
+"the panel comes to the front over a borderless game" is unmeasured. The code
+posts `SetWindowPos(HWND_TOPMOST)` plus `SetForegroundWindow` on the first frame
+of an open, and logs whether the call succeeded.
+
 ### Click-through is not wanted; tool window style is in
 
 **Done.** `src/win_style.rs` adds `WS_EX_TOOLWINDOW` after the window exists,
@@ -43,7 +60,21 @@ be used, so this is not an improvement to schedule; it would be a separate mode
 at most.
 
 **What closes the tool window question.** A Windows run with the panel open, then
-Alt+Tab and a look at the taskbar.
+Alt+Tab and a look at the taskbar. The log now prints
+`tool window style: root applied to N of M window(s)` and names the hidden
+count, so a zero is explainable.
+
+### Translucency: wanted later, measured first
+
+The panel is opaque on purpose today. A translucent panel needs
+`WS_EX_LAYERED` (per-pixel alpha), which has a GPU cost, and this project exists
+to be lighter than the tools that pay it. Requested design: dark translucent
+background at 80 % opacity, rounded corners, adjustable from `config.toml`.
+
+**Why not now.** The cost is not measured on any platform. The plan is to
+measure CPU and GPU with the panel open in both modes on Windows and only then
+decide whether the default stays opaque. If it is expensive the setting stays,
+the default does not.
 
 ### The idle cost is not measured on the target platform
 

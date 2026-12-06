@@ -45,6 +45,44 @@ jobs:
           "version=$v" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           Write-Output "version: $v"
 
+      - name: Build stamp
+        id: stamp
+        shell: pwsh
+        run: |
+          $sha = "${{ github.sha }}"
+          $time = (Get-Date).ToUniversalTime().ToString("yyyy-MM-dd HH:mm 'UTC'")
+          "short=$($sha.Substring(0,7))" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "time=$time" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Output "short: $($sha.Substring(0,7))  time: $time"
+
+      - name: The tag and the manifest must agree
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        run: |
+          # Measured 2026-12-10: the v0.3.0 release carried an executable whose
+          # window title said 0.2.0, because the tag and Cargo.toml had drifted
+          # apart. The window shows CARGO_PKG_VERSION and the release is named
+          # after the tag, so the two have to be the same number.
+          $manifest = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' |
+                       Select-Object -First 1).Matches[0].Groups[1].Value
+          $tag = "${{ github.ref_name }}".TrimStart("v")
+          Write-Output "tag: $tag  manifest: $manifest"
+          if ($tag -ne $manifest) {
+            throw "tag ${{ github.ref_name }} does not match Cargo.toml version $manifest; bump one of them"
+          }
+
+      - name: The lock file must match the manifest
+        shell: pwsh
+        run: |
+          # `cargo build --locked` fails when they disagree, and it fails only
+          # in this job because the build job does not pass --locked. Checked
+          # here so the message names the cause.
+          $out = cargo metadata --locked --format-version 1 2>&1
+          if ($LASTEXITCODE -ne 0) {
+            Write-Output $out
+            throw "Cargo.lock is out of date; run cargo update -p poe2-pricecheck"
+          }
+
       - name: Release build (static CRT)
         run: cargo build --release --locked
 
@@ -87,6 +125,12 @@ jobs:
         with:
           files: target/release/poe2-pricecheck.exe
           name: poe2-pricecheck ${{ steps.ver.outputs.version }}
+          body: |
+            Built from commit `${{ steps.stamp.outputs.short }}` at ${{ steps.stamp.outputs.time }}.
+
+            Download `poe2-pricecheck.exe` and run it. Windows shows a SmartScreen
+            warning because the file is not code-signed: **More info** then
+            **Run anyway**.
           generate_release_notes: true
           draft: false
 
@@ -97,8 +141,11 @@ jobs:
           tag_name: latest
           name: Latest build
           body: |
-            Automatically built from the newest commit on main.
+            Version: ${{ steps.ver.outputs.version }}
+            Built from commit `${{ steps.stamp.outputs.short }}` at ${{ steps.stamp.outputs.time }}.
+
             Download the .exe below and run it. Nothing else is needed.
+            The log is in `%APPDATA%\poe2pricecheck\poe2-pricecheck\config\pricecheck.log`.
           files: target/release/poe2-pricecheck.exe
           prerelease: true
           make_latest: "false"

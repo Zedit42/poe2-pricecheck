@@ -90,15 +90,28 @@ when in doubt, open the file and read it there:
 Things worth looking for in it:
 
 ```
+log file: C:\Users\...\pricecheck.log      where you are reading
+root window handle: 0x...                   the native window, once per launch
+single instance: guard acquired on port ... / second launch exits here
 tray icon created (hwnd=0x...)              the icon exists
 tray icon in tray (...)  /  NOT IN TRAY     the shell really has it
+tray menu listener started                  the menu thread is alive
 hotkey registered: . mods=[] code=Period id=46
-hotkey pressed (id=46), frame requested
-frame N painted, X ms since start
+hotkey pressed (id=46), frame requested     the press arrived
+frame N painted, X ms since start           the loop drew a frame
+tool window style: root applied to 1 of 1 window(s) (0 hidden)
+tool window style: process applied to N of M window(s) (K hidden)
 overlay visible after X ms (hotkey to first frame)
+panel brought to front: yes (hwnd=0x...)    the panel is over the game
+unmatched mod line: ...                     a line that resolved to no stat id
 data download started / finished
+tray quit clicked / shutting down (tray quit)
 wait search window-full 5/5@10s ...         a rate limit wait and its reason
 ```
+
+Use `Show status` in the tray menu for the same information without the file:
+what the tool is doing, the hotkey, the data state, the last capture and the
+log path.
 
 `NOT IN TRAY` is the interesting one. The icon library reports success even
 when Windows refuses the icon, so this line comes from asking the shell
@@ -118,13 +131,17 @@ downloads again). `config.toml` is yours; the application never rewrites it.
 - [x] **Phase 3**: trade API search and fetch, two rate limit governors. The
       command line performs a full search and prints prices; the overlay that
       would call it is Phase 4.
-- [ ] **Phase 4**: overlay window
+- [x] **Phase 4**: overlay window — modeless panel next to the cursor, include
+      boxes, editable min/max, ratio buttons, pseudo group, live count with
+      debounce, reset, Escape to close
 - [ ] **Phase 5**: performance measurement against Exiled Exchange 2
+- [ ] Configuration UI for the panel: translucency, compact layout
 
-**What works today.** Press the hotkey, the item is parsed and the search
-filters are built. On the command line `search` sends them, fetches the first
-page of listings and prints a price summary. There is no window showing the
-result yet: that is Phase 4.
+**What works today.** Press the hotkey over an item: a panel opens next to the
+cursor with every mod line, its value band and a live result count. Tick or
+untick a line, edit the minimum or maximum, press a ratio button; the count
+follows. `search` on the command line does the same thing and prints the price
+summary.
 
 **What has been measured, and where.** Every number in `docs/` comes from a
 request that was actually sent. The two that constrain the query model:
