@@ -117,17 +117,36 @@ the same filter.
 
 | mode | rows | note |
 |---|---|---|
-| `lower` | 1, built from the first value | default |
+| `mean` | 1, built from the midpoint `(X+Y)/2` | default, measured |
+| `lower` | 1, built from the first value | |
 | `higher` | 1, built from the last value | |
 | `both` | 2, one per value | only valid where the site exposes two filters |
 
-**The row always shows which value was used**: `26 (of 26-47)`. When mode is
-`both`, both rows are shown with their own min/max boxes and both are sent.
+**The row shows which value was used**: `36.5 (of 26-47)`. One value per row,
+because the API takes one range per stat id.
 
-Default is `lower`: measured on the corpus, 12 of 62 mod lines have two values,
-and all 12 are `Adds X to Y` damage mods where the lower end is the one that
-separates a good roll from a mediocre one. This is a product decision, not a
-measurement; it is configurable for that reason.
+### Why `mean` and not `lower`
+
+This was measured against the live trade API (2026-12-06), not decided:
+
+```
+POST /api/trade2/search/poe2/Standard
+{"query":{"stats":[{"type":"and","filters":[
+   {"id":"explicit.stat_3032590688","value":{"min":40,"max":40}}]}]}}
+```
+
+On `Adds 14(10-15) to 26(18-26) Physical Damage to Attacks`, `min=max=40`
+returns only listings whose **(X+Y)/2** is 40. Filtering on the lower end
+would have matched items this one does not resemble; filtering on the
+midpoint matches how the site itself builds the filter.
+
+The band is therefore built around the midpoint too: `min = 40*(1-w)`,
+`max = 40*(1+w)`. The two numbers printed on the item stay visible in the
+label, and the `(of 26-47)` suffix names the pair they came from.
+
+`lower`, `higher` and `both` remain in the configuration because the site
+could change, and because a user comparing two items may want the high end.
+They are not the default.
 
 ## 6. Live result count and debounce
 
@@ -214,7 +233,7 @@ range_width = 0.3            # band half-width, §3
 ratio_presets = [60, 80, 90, 100]   # §4
 include_by_default = false   # §1
 pseudo_include_by_default = true    # §8
-single_value_mode = "lower"  # "lower" | "higher" | "both", §5
+single_value_mode = "mean"   # "mean" | "lower" | "higher" | "both", §5
 debounce_ms = 400            # §6
 ```
 

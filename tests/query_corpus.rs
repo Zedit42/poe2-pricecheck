@@ -122,11 +122,36 @@ fn two_value_lines_have_one_row_per_value_in_both_mode() {
     }
 }
 
+/// The live trade API compares the midpoint of "Adds X to Y" (measured
+/// 2026-12-06: min=max=40 returned only items whose (X+Y)/2 is 40). The default
+/// mode is therefore `mean`, and the default row has to carry that number.
+#[test]
+fn mean_mode_filters_the_midpoint_of_two_value_lines() {
+    let ix = index();
+    let it = item(&sample("rare-gloves-vengeance-grip"), &ix);
+    let sel = Selection::build(&it, &Spec::default());
+    let row = sel
+        .rows
+        .iter()
+        .find(|r| r.label.starts_with("Adds 9(6-10) to 13"))
+        .expect("line is in the sample");
+    assert_eq!(row.value.printed, 11.0, "(9 + 13) / 2");
+    assert_eq!(row.value_index, 0);
+    assert!(
+        row.min.unwrap() < 11.0 && row.max.unwrap() > 11.0,
+        "the default band must straddle the midpoint"
+    );
+}
+
 #[test]
 fn lower_mode_picks_the_first_number() {
     let ix = index();
     let it = item(&sample("rare-gloves-vengeance-grip"), &ix);
-    let sel = Selection::build(&it, &Spec::default());
+    let spec = Spec {
+        single_value_mode: SingleValueMode::Lower,
+        ..Spec::default()
+    };
+    let sel = Selection::build(&it, &spec);
     let row = sel
         .rows
         .iter()

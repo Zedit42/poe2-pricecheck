@@ -12,13 +12,16 @@
 
 use poe2_pricecheck_lib::cache::{self, Cache, NAMES};
 use poe2_pricecheck_lib::config;
-use poe2_pricecheck_lib::error::Result;
+use poe2_pricecheck_lib::error::{Error, Result};
+use poe2_pricecheck_lib::fetch;
 use poe2_pricecheck_lib::http;
 use poe2_pricecheck_lib::index::Index;
 use poe2_pricecheck_lib::item_class;
 use poe2_pricecheck_lib::parser::{self, ItemClass};
 use poe2_pricecheck_lib::query::{self, Selection};
+use poe2_pricecheck_lib::session;
 use poe2_pricecheck_lib::stats;
+use poe2_pricecheck_lib::trade;
 
 fn usage() -> ! {
     eprintln!(
@@ -35,7 +38,8 @@ fn usage() -> ! {
            poe2-pricecheck parse -           read clipboard text from stdin\n\
            poe2-pricecheck query <file>      show the filter rows for a parsed item\n\
            poe2-pricecheck capture           capture mode: hotkey, copy, parse, print\n\
-           poe2-pricecheck capture --once    one capture, no hotkey (for testing)\n",
+           poe2-pricecheck capture --once    one capture, no hotkey (for testing)\n\
+           poe2-pricecheck search <file>     search the trade API and show prices\n",
         env!("CARGO_PKG_VERSION")
     );
     std::process::exit(2)
@@ -295,8 +299,10 @@ fn cmd_query(c: &Cache, cfg: &config::Config, file: &str) -> Result<()> {
     for r in &sel.rows {
         let mark = if r.include { "[x]" } else { "[ ]" };
         let flag = if r.band_valid() { "" } else { "  INVALID BAND" };
+        // A two-value line is filtered on the midpoint; the printed pair is
+        // shown so the filter value can be traced back to the item.
         let used = if r.n_values > 1 {
-            format!(" (of {} values, #{} used)", r.n_values, r.value_index + 1)
+            format!(" (midpoint of {} values)", r.n_values)
         } else {
             String::new()
         };
@@ -478,6 +484,18 @@ fn main() {
         return;
     }
 
+    if args[0] == "search" {
+        if args.len() < 2 {
+            usage();
+        }
+        let r = cmd_search(&cache, &cfg, &args[1]);
+        if let Err(e) = r {
+            eprintln!("error: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
+
     if args[0] == "parse" {
         let r = cmd_parse(&cache, &args[1]);
         if let Err(e) = r {
@@ -502,4 +520,83 @@ fn main() {
         eprintln!("error: {e}");
         std::process::exit(1);
     }
+}
+
+/// Phase 3 CLI: search the trade API with the selected rows, fetch the first
+/// page, print the prices.
+///
+/// Everything network-facing goes through `session::Session`, so both rate
+/// limit policies are enforced here exactly as they will be in the overlay.
+fn cmd_search(c: &Cache, cfg: &config::Config, file: &str) -> Result<()> {
+    let text = std::fs::read_to_string(file)?;
+    let ix = load_index(c)?;
+    let item = parse_item(&text, &ix);
+
+    // Default selection: every row that produced a usable band. The overlay
+    // lets the user untick rows; this command has no UI, so it sends the
+    // defaults and says how many that is.
+    let mut sel = Selection::build(&item, &cfg.query);
+    for r in &mut sel.rows {
+        r.include = true;
+    }
+
+    println!(
+        "{} | {} | {}  -  {} of {} rows sent",
+        item.rarity.as_str(),
+        item.name,
+        item.base,
+        sel.included().len(),
+        sel.rows.len()
+    );
+
+    let mut session = session::Session::new(&cfg.user_agent);
+    let url = cfg.search_path();
+
+    let found = session.search(&url, &sel).map_err(Error::Http)?;
+    println!(
+        "  search : {} total, {} hashes (query id {})",
+        found.total,
+        found.hashes.len(),
+        found.query_id
+    );
+
+    let page = trade::first_page(&found.hashes);
+    if page.is_empty() {
+        println!("  fetch  : skipped, the search returned no listings");
+    } else {
+        let fetch_url = fetch::fetch_url(&page, &found.query_id)
+            .ok_or_else(|| Error::Http("could not build the fetch URL (page too large)".into()))?;
+        let listings = session.fetch(&fetch_url).map_err(Error::Http)?;
+        println!("  fetch  : {} listings", listings.len());
+
+        match trade::price_summary(&listings) {
+            Some(s) => println!(
+                "  price  : {} {} (min {} / median {} / max {} of {} listings)",
+                s.median, s.currency, s.min, s.median, s.max, s.count
+            ),
+            None => println!("  price  : no priced listing on the first page"),
+        }
+        for l in listings.iter().take(5) {
+            println!(
+                "    {:>8.1} {:<8} {:<28} {}",
+                l.amount,
+                l.currency,
+                format!("{} {}", l.name, l.base_type).trim(),
+                l.account
+            );
+        }
+    }
+
+    if !session.waited.is_zero() {
+        println!(
+            "  waited : {} ms for rate limit windows",
+            session.waited.as_millis()
+        );
+    }
+    println!(
+        "  budget : search {:?} / fetch {:?} left in the tightest window",
+        session.search_remaining(),
+        session.fetch_remaining()
+    );
+    Ok(())
 }

@@ -39,7 +39,10 @@ include_by_default = false
 # Pseudo rows (total resistance and similar) start included, they narrow rather
 # than exclude.
 pseudo_include_by_default = true
-# Lines with two numbers ("Adds 26 to 47"): "lower", "higher" or "both".
-single_value_mode = "lower"
+# Lines with two numbers ("Adds 26 to 47"): "lower", "higher", "mean" or "both".
+# Default is "mean": measured against the live API, the filter on a two-value
+# damage mod compares the midpoint of the two numbers, not either end.
+# See docs/ui-spec.md section 5 and docs/api-verification.md.
+single_value_mode = "mean"
 # Wait this long after the last edit before asking the trade API for a count.
 debounce_ms = 400

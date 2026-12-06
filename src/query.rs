@@ -22,6 +22,8 @@ pub enum SingleValueMode {
     Lower,
     /// Filter the last number on the line.
     Higher,
+    /// Filter the midpoint of a two-number line.
+    Mean,
     /// One filter row per number.
     Both,
 }
@@ -31,6 +33,7 @@ impl SingleValueMode {
         match s {
             "lower" => Some(SingleValueMode::Lower),
             "higher" => Some(SingleValueMode::Higher),
+            "mean" => Some(SingleValueMode::Mean),
             "both" => Some(SingleValueMode::Both),
             _ => None,
         }
@@ -55,7 +58,10 @@ impl Default for Spec {
             ratio_presets: vec![60, 80, 90, 100],
             include_by_default: false,
             pseudo_include_by_default: true,
-            single_value_mode: SingleValueMode::Lower,
+            // Measured on the live trade API (2026-12-06): for
+            // "Adds X to Y Damage" the filter compares the midpoint, not the
+            // lower bound. min=max=40 returned only items whose (X+Y)/2 is 40.
+            single_value_mode: SingleValueMode::Mean,
             debounce_ms: 400,
         }
     }
@@ -346,15 +352,26 @@ impl Selection {
                 continue;
             }
 
+            // A midpoint row is the only one that is not a number printed on
+            // the item: it needs a second value to average with.
+            let mean_of_two = nums.len() == 2;
             let indices: Vec<usize> = match spec.single_value_mode {
                 SingleValueMode::Lower => vec![0],
                 SingleValueMode::Higher => vec![nums.len() - 1],
+                SingleValueMode::Mean if mean_of_two => vec![0],
+                // One number on the line: the midpoint is that number, so the
+                // mode collapses to a plain lower filter.
+                SingleValueMode::Mean => vec![0],
                 SingleValueMode::Both => (0..nums.len()).collect(),
             };
             let window = tier_window(&m.text);
 
             for idx in indices {
-                let printed = nums[idx];
+                let printed = if spec.single_value_mode == SingleValueMode::Mean && mean_of_two {
+                    (nums[0] + nums[1]) / 2.0
+                } else {
+                    nums[idx]
+                };
                 let value = FilterValue::new(printed, hit.reduced_swap);
                 let (min, max) = default_band(value.value, spec.range_width, value.step);
                 rows.push(Row {

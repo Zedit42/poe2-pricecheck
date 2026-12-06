@@ -167,7 +167,7 @@ fn apply_query(doc: &toml::Value, spec: &mut Spec) -> Result<()> {
     if let Some(v) = get_str(doc, "query", "single_value_mode") {
         spec.single_value_mode = SingleValueMode::parse(&v).ok_or_else(|| {
             Error::Config(format!(
-                "query.single_value_mode must be lower, higher or both, got {v:?}"
+                "query.single_value_mode must be mean, lower, higher or both, got {v:?}"
             ))
         })?;
     }
