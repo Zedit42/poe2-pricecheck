@@ -58,6 +58,22 @@ impl Default for Config {
     }
 }
 
+/// The refresh interval, refused when it would spend the exchange budget.
+///
+/// The measured policy is `5:15:60,10:90:300,30:300:1800`: 5 requests per 15
+/// seconds is all there is, and a one-second refresh would be locked out in
+/// half a minute. Shared by the file loader and the settings window so the
+/// window cannot accept a number the loader would reject.
+pub fn check_category_refresh(secs: u64) -> Result<()> {
+    let min = crate::category_panel::MIN_REFRESH_SECS;
+    if secs < min {
+        return Err(Error::Config(format!(
+            "category.refresh_secs must be at least {min} s (the exchange rate limit), got {secs}"
+        )));
+    }
+    Ok(())
+}
+
 fn get_str(doc: &toml::Value, section: &str, key: &str) -> Option<String> {
     doc.get(section)?.get(key)?.as_str().map(|s| s.to_string())
 }
@@ -147,12 +163,7 @@ impl Config {
         }
 
         if let Some(v) = get_u64(&doc, "category", "refresh_secs") {
-            if v < crate::category_panel::MIN_REFRESH_SECS {
-                return Err(Error::Config(format!(
-                    "category.refresh_secs must be at least {} (the exchange rate limit), got {v}",
-                    crate::category_panel::MIN_REFRESH_SECS
-                )));
-            }
+            check_category_refresh(v)?;
             cfg.category_refresh_secs = v;
         }
 

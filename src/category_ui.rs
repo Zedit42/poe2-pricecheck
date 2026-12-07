@@ -10,6 +10,10 @@
 use crate::category_panel::{Panel, Status};
 use eframe::egui;
 
+/// The window's size, in points. Shared with `gui.rs` so the placement maths and
+/// the drawn window cannot disagree.
+pub const SIZE: (f32, f32) = (300.0, 380.0);
+
 /// What the drawing asks the application to do.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Actions {
@@ -35,7 +39,7 @@ pub fn draw(ctx: &egui::Context, panel: &mut Panel) -> Option<Actions> {
 
     let builder = egui::ViewportBuilder::default()
         .with_title("poe2-pricecheck categories")
-        .with_inner_size([300.0, 380.0])
+        .with_inner_size([SIZE.0, SIZE.1])
         .with_position([at.0, at.1])
         .with_decorations(false)
         .with_always_on_top()
@@ -86,7 +90,13 @@ pub fn draw(ctx: &egui::Context, panel: &mut Panel) -> Option<Actions> {
                                     .unwrap_or_else(|| "choose a category".to_string()),
                             )
                             .show_ui(ui, |ui| {
-                                for g in panel.groups.clone() {
+                                for g in panel
+                                    .groups
+                                    .iter()
+                                    .filter(|g| panel.is_visible(&g.id))
+                                    .cloned()
+                                    .collect::<Vec<_>>()
+                                {
                                     // Requests in the label: Runes is 22 of
                                     // them, and finding that out by waiting is
                                     // worse than reading it.

@@ -278,6 +278,10 @@ impl Ui {
             p.refresh_secs = settings
                 .category_refresh_secs
                 .unwrap_or(crate::category_panel::DEFAULT_REFRESH_SECS);
+            // The settings window's hidden list applies from the first frame: a
+            // category the user removed must not appear in the picker just
+            // because the window was reopened.
+            p.hidden = settings.category_hidden.clone().unwrap_or_default();
             if settings.categories_open == Some(true)
                 || OPEN_CATEGORIES.load(std::sync::atomic::Ordering::SeqCst)
             {
@@ -1026,6 +1030,11 @@ impl Ui {
             return;
         }
         self.refresh_leagues();
+        // The groups come from `static.json`, which may land after the window
+        // opened. Same rule as the league list: only an empty list is filled.
+        let groups = self.category_groups();
+        let hidden = self.settings.category_hidden.clone().unwrap_or_default();
+        self.settings_flow.refresh_categories(&groups, &hidden);
         let note = self.opacity_note.clone();
         let Some((dismissal, _edited)) = crate::settings_ui::draw(
             ctx,
@@ -1038,6 +1047,12 @@ impl Ui {
             return;
         };
         self.apply_settings(ctx);
+        // The button is a one-shot: taken here so it cannot repeat on the next
+        // frame, and handled before the window closes so a click on "open" is
+        // not lost when it also closes.
+        if self.settings_flow.take_open_categories() {
+            self.open_category_window(ctx);
+        }
         if matches!(dismissal, Dismissal::Close | Dismissal::NeverAgain) {
             self.close_settings();
         }
@@ -1118,6 +1133,91 @@ impl Ui {
             self.prices.set_league(self.cfg.search_path());
             ctx.request_repaint();
         }
+
+        if actions.categories.is_some() {
+            // Which groups the picker offers lives in the panel, not here. The
+            // panel keeps its own list and hides what is not ticked.
+            self.apply_category_filter();
+            self.settings_flow.mark_categories();
+            ctx.request_repaint();
+        }
+
+        if let Some(secs) = actions.refresh_secs {
+            if let Ok(mut p) = self.category.lock() {
+                p.refresh_secs = secs;
+                // A shorter interval must take effect now, not after the old one
+                // has run out, or the setting looks ignored for five minutes.
+                p.request_redraw();
+            }
+            self.settings_flow.mark_refresh(secs);
+            diag::log(&format!("settings: category refresh every {secs} s"));
+        }
+    }
+
+    /// Hides the groups the settings window unticked, and brings back any that
+    /// were ticked again.
+    ///
+    /// The panel keeps every group it read from `static.json` and a separate
+    /// list of which ones the picker shows, so hiding is reversible without
+    /// reading the file again.
+    fn apply_category_filter(&mut self) {
+        let (show, hide): (Vec<String>, Vec<String>) = match &self.settings_flow.draft.categories {
+            c if c.is_empty() => return,
+            c => (
+                c.iter()
+                    .filter(|(_, on)| *on)
+                    .map(|(id, _)| id.clone())
+                    .collect(),
+                c.iter()
+                    .filter(|(_, on)| !*on)
+                    .map(|(id, _)| id.clone())
+                    .collect(),
+            ),
+        };
+        let mut hidden = self.settings.category_hidden.clone().unwrap_or_default();
+        hidden.clone_from(&hide);
+        self.settings.category_hidden = Some(hidden);
+        if let Ok(mut p) = self.category.lock() {
+            p.set_hidden(&hide);
+            // A category that is now hidden must not stay selected: its prices
+            // would keep refreshing for a window nobody can reach.
+            if let Some(c) = p.chosen.clone() {
+                if !show.iter().any(|id| id == &c) {
+                    if let Some(first) = show.first() {
+                        p.choose(first);
+                    }
+                }
+            }
+            p.request_redraw();
+        }
+        diag::log(&format!(
+            "settings: category picker shows {} of {} group(s)",
+            show.len(),
+            show.len() + hide.len()
+        ));
+    }
+
+    /// Opens the category window from the settings window.
+    fn open_category_window(&mut self, ctx: &egui::Context) {
+        if self.category.lock().map(|p| p.open).unwrap_or(false) {
+            diag::log("settings: category window already open");
+            return;
+        }
+        let at = crate::placement::first_open(
+            self.settings.category_at,
+            crate::category_ui::SIZE,
+            &self.screens_in_points(),
+        );
+        if let Ok(mut p) = self.category.lock() {
+            p.at = Some(at);
+            p.open = true;
+            p.request_redraw();
+        }
+        diag::log(&format!(
+            "settings: category window opened at ({:.0}, {:.0})",
+            at.0, at.1
+        ));
+        ctx.request_repaint();
     }
 
     fn close_settings(&mut self) {

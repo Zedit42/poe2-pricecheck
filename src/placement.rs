@@ -172,6 +172,17 @@ pub fn open_at(remembered: Option<(f32, f32)>, size: (f32, f32), screens: &[Scre
     clamp_to_screen(want, size, screens)
 }
 
+/// The position a window opens at when it is opened from a menu rather than by
+/// the hotkey. Identical rule to [`open_at`], under a name that says which
+/// caller it is for: a remembered spot wins, otherwise the middle of the screen.
+pub fn first_open(
+    remembered: Option<(f32, f32)>,
+    size: (f32, f32),
+    screens: &[Screen],
+) -> (f32, f32) {
+    open_at(remembered, size, screens)
+}
+
 /// The default spot: horizontally centred on the primary work area and a
 /// little above the vertical middle, which is where an item tooltip is not.
 fn centre_of(screens: &[Screen], size: (f32, f32)) -> (f32, f32) {
