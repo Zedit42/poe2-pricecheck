@@ -461,6 +461,9 @@ only while it is open and produces no frames when it is closed.
 | opacity slider, 20–100 | applied on every step: it is the live preview |
 | hotkey: modifiers and key | registered when the key is one the game can bind |
 | league | a combo box filled from `/data/leagues`; the next search uses it |
+| categories: 14 tick boxes | which groups the category window offers |
+| refresh interval, 30–1800 s | the exchange fetch interval, shared with `config.toml` |
+| "Open the category window" | opens it now; the tray menu still does too |
 
 Rules, each of which is a way the window could lie about what it did:
 
@@ -479,6 +482,19 @@ Rules, each of which is a way the window could lie about what it did:
 * The league list is fetched once per launch on a thread of its own. The window
   opens instantly with an empty list and fills in when the answer lands; a
   league already picked is not replaced by the arrival.
+* The category list works the same way: `static.json` may land after the window
+  opened, and an already-filled list is never refilled, so a tick the user just
+  made is not undone underneath the cursor.
+* Unticking a category hides it from the picker; it does not delete it. The
+  group list is read once and hiding has to be reversible without reading the
+  file again. A hidden category that was chosen moves to the first group still
+  visible, so its prices cannot keep refreshing for a window nobody can reach.
+* The refresh interval is the same number the config loader checks. A value the
+  loader would reject is named in red here rather than written and refused at
+  the next launch.
+* An empty hidden list is written as `[]`, not left out. "The user hid nothing"
+  and "the user never chose" are different: only the second shows a group that a
+  later `static.json` adds.
 
 ## Config keys (all optional, defaults shown)
 
@@ -514,6 +530,12 @@ Measured, with the command that produced it:
 | every band is ascending | `tests/query_corpus.rs::every_band_is_ascending` |
 | the midpoint is what the API compares | §5, ten listings fetched from a live search |
 | `+0.3 metres ...` needs a mid-sentence singular | `index::tests::a_plural_in_the_middle_of_a_rune_line_still_resolves`, live item 2026-12-12 |
+| a new `stats.json` drops the built index | `worker::season_tests::a_downloaded_stats_file_drops_the_old_index` — measured 2026-12-14: before this, the TTL downloaded the file and skipped the rebuild, so a new season kept answering from the old stat list until the process was restarted by hand |
+| `items.json` and `static.json` leave the index alone | `worker::season_tests::a_downloaded_items_file_keeps_the_index` |
+| the league list covers the new season with no edit | `leagues::tests::the_challenge_league_is_chosen_not_standard`, `a_seasonless_list_falls_back_to_standard`; live: `/api/trade2/data/leagues` returned 6 entries, `current()` picked `Forbidden Rites` |
+| hiding a category is reversible and moves the choice | `category_panel::hidden_tests::*` (5 tests) |
+| the hidden list survives a file round trip, whole or not at all | `settings::category_hidden_tests::*` (4 tests) |
+| the settings window draws with 14 groups and no panic | `settings_ui::category_frame_tests::*` (3 tests) |
 | the listing block is cheapest-first and dated | `trade::tests::the_listing_block_is_cheapest_first_and_dated`, `recent_is_capped_at_six`, `a_week_old_listing_is_marked_stale` |
 | timestamps parse from the API's own shapes | `age::tests::known_timestamps_land_where_they_should`, `fractional_seconds_and_offsets_are_accepted`, `nonsense_is_none_not_a_guess` |
 | a price has no invented decimals | `overlay_ui::tests::a_price_has_no_invented_decimals` |
@@ -559,10 +581,18 @@ Measured, with the command that produced it:
 
 ### Not measured
 
-* The settings window has never been seen on Windows. It is drawn in a headless
-  frame and its decisions are tested, but whether the slider is usable, whether
-  the combo box opens and whether the opacity change is visible while dragging
-  are open questions until a Windows run says so.
+* The settings window's **category section** has never been clicked. The grid
+  draws in a headless frame with 14 groups, the hidden list round-trips, and
+  unticking a group is proved to move the panel's choice (`category_panel::
+  hidden_tests`), but no person has ticked a box in a real window.
+* **`--all-rows` returning zero is still a judgement, not a measurement.** The
+  six filter rows of a real item ANDed together match nothing on the live trade
+  site either, but the filters were never tried one at a time to confirm which
+  combination empties it. It is recorded as an interpretation.
+* **The category picker's request cost has not been watched.** 8 batches for
+  Ritual (76 tags) and 22 for Runes (213) are arithmetic from the measured
+  `want` cap of 10, and the log shows Ritual's 8 going out, but Runes was never
+  priced end to end.
 * No control has been clicked by a person. Every path is exercised by calling
   the function the click would call.
 

@@ -107,6 +107,11 @@ unmatched mod line: ...                     a line that resolved to no stat id
 data download started / finished
 tray quit clicked / shutting down (tray quit)
 wait search window-full 5/5@10s ...         a rate limit wait and its reason
+settings: category picker shows 12 of 14 group(s)
+category window opened at (x, y)            from the settings window
+category fetch: N batch(es) for X in <league>
+category window closed (Close button or Escape)
+data: stats replaced, dropping the built index   a new season's data
 ```
 
 Use `Show status` in the tray menu for the same information without the file:
@@ -117,8 +122,22 @@ log path.
 when Windows refuses the icon, so this line comes from asking the shell
 directly.
 
-Safe to delete: `state.toml` (the tip comes back) and the data folder (it
-downloads again). `config.toml` is yours; the application never rewrites it.
+Safe to delete: `state.toml` (the tip comes back, the panel moves to the middle
+of the screen, every category is shown) and the data folder (it downloads
+again). `config.toml` is yours; the application never rewrites it.
+
+`state.toml` is what the settings window writes:
+
+```toml
+[ui]
+show_tip = true
+panel_x = 640               # where you dragged the panel
+panel_y = 300
+opacity = 70                # only when it differs from config.toml
+league = "Forbidden Rites"  # only when you picked one
+category_hidden = ["Vaal"]  # groups the picker does not offer
+category_refresh_secs = 300
+```
 
 ## Status
 
@@ -131,17 +150,30 @@ downloads again). `config.toml` is yours; the application never rewrites it.
 - [x] **Phase 3**: trade API search and fetch, two rate limit governors. The
       command line performs a full search and prints prices; the overlay that
       would call it is Phase 4.
-- [x] **Phase 4**: overlay window — modeless panel next to the cursor, include
-      boxes, editable min/max, ratio buttons, pseudo group, live count with
-      debounce, reset, Escape to close
+- [x] **Phase 4**: overlay window — a modeless panel at a remembered spot,
+      include boxes, editable min/max, ratio buttons, pseudo group, live count
+      with debounce, reset, Escape to close, translucent (%80 default, from the
+      settings window)
+- [x] **Category window**: prices for the mechanic you are running, from the
+      exchange endpoint. One window, a picker of the 14 groups in `static.json`,
+      never fetched while closed
+- [x] **Settings window**: opacity with live preview, hotkey, league, which
+      categories the picker offers, the refresh interval
 - [ ] **Phase 5**: performance measurement against Exiled Exchange 2
-- [ ] Configuration UI for the panel: translucency, compact layout
+- [ ] Click-through (`WS_EX_TRANSPARENT`) — deliberately not wanted: the panel
+      has check boxes and text fields
 
-**What works today.** Press the hotkey over an item: a panel opens next to the
-cursor with every mod line, its value band and a live result count. Tick or
-untick a line, edit the minimum or maximum, press a ratio button; the count
-follows. `search` on the command line does the same thing and prints the price
-summary.
+**What works today.** The tool sits in the tray and shows no window. Press the
+hotkey over an item: a panel opens at the spot you last left it with every mod
+line, its value band and a live result count. Tick or untick a line, edit the
+minimum or maximum, press a ratio button; the count follows, debounced, through
+the rate limit governor. The tray menu also opens the settings window and the
+category window. `search` on the command line does the same thing and prints the
+price summary.
+
+**Where things are.** The log is the first thing to look at when something does
+not appear; it names its own path on the first line. See
+[Files and the log](#files-and-the-log).
 
 **What has been measured, and where.** Every number in `docs/` comes from a
 request that was actually sent. The two that constrain the query model:
@@ -248,3 +280,22 @@ every one of them becomes a valid filter row.
 
 The `.exe` is attached directly, not zipped, and downloading it needs no GitHub
 account.
+
+## The dead-public gate
+
+`scripts/dead_public.py` lists public items that nothing outside their own tests
+uses. It exists because `leagues::current` was written, unit tested and unwired
+for two rounds: every trade request went to `Standard` and the challenge league
+was ignored, while the module's eight tests passed. A module test calls the
+function it tests — that is what a test is — so it cannot see this.
+
+```
+$ scripts/dead_public.py --selftest     # prove the matcher can see a dead item
+$ scripts/dead_public.py                # report; fails on anything new
+$ scripts/dead_public.py --write        # rewrite the baseline
+```
+
+The baseline is `scripts/dead_public.baseline`, sorted into kept-on-purpose and
+known-dead, each with a reason. CI runs the self-test first, then the scan, in
+both the build and the release job: a published binary is what a user downloads,
+so the gate runs where the publishing decision is made.
