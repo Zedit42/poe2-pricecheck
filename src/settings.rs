@@ -35,6 +35,10 @@ pub struct Settings {
     pub category_at: Option<(f32, f32)>,
     /// Seconds between refreshes in the category window.
     pub category_refresh_secs: Option<u64>,
+    /// Category groups hidden from the picker, by `static.json` id. `None`
+    /// means "none hidden", which is every group: a first launch shows all
+    /// fourteen, and the user removes the ones they do not play.
+    pub category_hidden: Option<Vec<String>>,
 }
 
 impl Default for Settings {
@@ -50,6 +54,7 @@ impl Default for Settings {
             category: None,
             category_at: None,
             category_refresh_secs: None,
+            category_hidden: None,
         }
     }
 }
@@ -134,6 +139,29 @@ impl Settings {
                     s.category_at = Some((x as f32, y as f32));
                 }
             }
+            if let Some(arr) = doc
+                .get("ui")
+                .and_then(|u| u.get("category_hidden"))
+                .and_then(|v| v.as_array())
+            {
+                // A list with a non-string in it is a broken file: the whole
+                // field is dropped rather than half-read, so the picker shows
+                // everything instead of an unpredictable subset.
+                let mut ids = Vec::with_capacity(arr.len());
+                let mut ok = true;
+                for v in arr {
+                    match v.as_str() {
+                        Some(s) if !s.trim().is_empty() => ids.push(s.to_string()),
+                        _ => {
+                            ok = false;
+                            break;
+                        }
+                    }
+                }
+                if ok {
+                    s.category_hidden = Some(ids);
+                }
+            }
             if let Some(v) = doc
                 .get("ui")
                 .and_then(|u| u.get("category_refresh_secs"))
@@ -190,6 +218,10 @@ impl Settings {
         }
         if let Some(v) = self.category_refresh_secs {
             out.push_str(&format!("category_refresh_secs = {v}\n"));
+        }
+        if let Some(v) = &self.category_hidden {
+            let items: Vec<String> = v.iter().map(|m| toml_string(m)).collect();
+            out.push_str(&format!("category_hidden = [{}]\n", items.join(", ")));
         }
         out
     }
@@ -282,6 +314,7 @@ mod tests {
             category: None,
             category_at: None,
             category_refresh_secs: None,
+            category_hidden: None,
         };
         assert_eq!(Settings::parse(&s.to_toml()), s);
         let s = Settings {
@@ -295,6 +328,7 @@ mod tests {
             category: None,
             category_at: None,
             category_refresh_secs: None,
+            category_hidden: None,
         };
         assert_eq!(Settings::parse(&s.to_toml()), s);
         // A negative position is a real position: the left monitor.
@@ -309,6 +343,7 @@ mod tests {
             category: None,
             category_at: None,
             category_refresh_secs: None,
+            category_hidden: None,
         };
         assert_eq!(Settings::parse(&s.to_toml()), s);
     }
@@ -344,6 +379,7 @@ mod tests {
             category: None,
             category_at: None,
             category_refresh_secs: None,
+            category_hidden: None,
         };
         save_to(&p, &first).unwrap();
         let mut again = load_from(&p);
@@ -385,6 +421,7 @@ mod tests {
             category: None,
             category_at: None,
             category_refresh_secs: None,
+            category_hidden: None,
         };
         let back = Settings::parse(&s.to_toml());
         assert_eq!(back.opacity, None);
@@ -479,5 +516,42 @@ mod category_tests {
     fn an_absent_file_does_not_open_the_category_window() {
         // A first launch must not put a new window on screen unasked.
         assert!(Settings::parse("").categories_open.is_none());
+    }
+}
+
+#[cfg(test)]
+mod category_hidden_tests {
+    use super::*;
+
+    /// A first launch hides nothing: all fourteen groups show in the picker.
+    #[test]
+    fn nothing_is_hidden_by_default() {
+        assert_eq!(Settings::default().category_hidden, None);
+    }
+
+    #[test]
+    fn a_hidden_list_survives_a_round_trip() {
+        let s = Settings {
+            category_hidden: Some(vec!["Ritual".into(), "Vaal".into()]),
+            ..Default::default()
+        };
+        assert_eq!(Settings::parse(&s.to_toml()), s);
+    }
+
+    /// A broken entry must not be half-read: the field is dropped whole, so the
+    /// picker shows everything rather than an arbitrary subset.
+    #[test]
+    fn a_list_with_a_non_string_is_dropped_whole() {
+        let s = Settings::parse("[ui]\ncategory_hidden = [\"Ritual\", 3]\n");
+        assert_eq!(s.category_hidden, None);
+    }
+
+    #[test]
+    fn an_empty_list_round_trips_as_empty() {
+        let s = Settings {
+            category_hidden: Some(Vec::new()),
+            ..Default::default()
+        };
+        assert_eq!(Settings::parse(&s.to_toml()), s);
     }
 }

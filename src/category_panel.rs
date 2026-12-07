@@ -83,6 +83,9 @@ pub struct Panel {
     pub plan: Vec<Vec<String>>,
     /// How many batches of `plan` are done.
     pub done: usize,
+    /// Group ids the settings window hid. Empty means "show everything", which
+    /// is what a first launch does.
+    pub hidden: Vec<String>,
     /// Set when the caller should draw a frame: data arrived, or the user did
     /// something. Reading it clears it.
     redraw: bool,
@@ -101,6 +104,7 @@ impl Default for Panel {
             refresh_secs: DEFAULT_REFRESH_SECS,
             plan: Vec::new(),
             done: 0,
+            hidden: Vec::new(),
             redraw: false,
         }
     }
@@ -134,13 +138,54 @@ impl Panel {
     }
 
     /// The groups the window offers, in the file's order.
+    /// Hides groups the settings window unticked.
+    ///
+    /// The groups themselves are kept: `static.json` is read once, and hiding a
+    /// category has to be reversible without re-reading the file. What changes
+    /// is which ones [`selectable`] offers.
+    pub fn set_hidden(&mut self, hidden: &[String]) {
+        if self.hidden == hidden {
+            return;
+        }
+        self.hidden = hidden.to_vec();
+        self.redraw = true;
+        // A hidden group that is still chosen would keep fetching prices for a
+        // window the user cannot reach. Moved to the first visible group.
+        if let Some(c) = &self.chosen {
+            if self.hidden.iter().any(|h| h == c) {
+                let next = self.selectable().first().map(|g| g.id.clone());
+                match next {
+                    Some(id) => self.choose(&id),
+                    None => {
+                        self.chosen = None;
+                        self.quotes.clear();
+                        self.status = Status::Idle;
+                        self.plan.clear();
+                        self.done = 0;
+                    }
+                }
+            }
+        }
+    }
+
+    /// The groups the picker offers, in `static.json` order. Hiding a group
+    /// removes it from here, not from `groups`.
     pub fn selectable(&self) -> Vec<&Group> {
-        self.groups.iter().collect()
+        self.groups
+            .iter()
+            .filter(|g| !self.hidden.iter().any(|h| h == &g.id))
+            .collect()
     }
 
     pub fn selected(&self) -> Option<&Group> {
         let c = self.chosen.as_ref()?;
         self.groups.iter().find(|g| &g.id == c)
+    }
+
+    /// Whether a group is offered. Used by the drawing, which must not offer a
+    /// category the user hid.
+    pub fn is_visible(&self, id: &str) -> bool {
+        self.groups.iter().any(|g| g.id == id) && !self.hidden.iter().any(|h| h == id)
     }
 
     /// Picks a category. Starting over is deliberate: prices for the previous
@@ -433,5 +478,88 @@ mod tests {
             url("HC Forbidden Rites"),
             "https://www.pathofexile.com/api/trade2/exchange/poe2/HC%20Forbidden%20Rites"
         );
+    }
+}
+
+#[cfg(test)]
+mod hidden_tests {
+    use super::*;
+
+    fn group(id: &str) -> Group {
+        Group {
+            id: id.into(),
+            label: id.into(),
+            tags: vec![format!("{id}-tag")],
+        }
+    }
+
+    fn panel() -> Panel {
+        let mut p = Panel {
+            open: true,
+            ..Default::default()
+        };
+        p.set_groups(vec![group("Breach"), group("Ritual"), group("Vaal")]);
+        p
+    }
+
+    #[test]
+    fn nothing_is_hidden_by_default() {
+        let p = panel();
+        assert_eq!(p.selectable().len(), 3);
+        assert!(p.is_visible("Ritual"));
+    }
+
+    /// Hiding a group must hide it from the picker, not delete it: the file is
+    /// read once and a tick has to be reversible.
+    #[test]
+    fn a_hidden_group_is_still_known() {
+        let mut p = panel();
+        p.set_hidden(&["Ritual".to_string()]);
+        assert_eq!(p.selectable().len(), 2);
+        assert!(!p.is_visible("Ritual"));
+        assert_eq!(p.groups.len(), 3, "the group itself must stay");
+        // Ticking it again brings it back with no file access.
+        p.set_hidden(&[]);
+        assert!(p.is_visible("Ritual"));
+    }
+
+    /// A hidden category that stayed chosen would keep fetching prices for a
+    /// window nobody can reach. It moves to the first group still offered.
+    #[test]
+    fn hiding_the_chosen_group_moves_the_choice() {
+        let mut p = panel();
+        p.choose("Ritual");
+        assert_eq!(p.chosen.as_deref(), Some("Ritual"));
+        p.set_hidden(&["Ritual".to_string()]);
+        assert_eq!(p.chosen.as_deref(), Some("Breach"));
+    }
+
+    /// Hiding every group leaves nothing chosen rather than a choice that is not
+    /// on the list, and empties the plan so no request is made.
+    #[test]
+    fn hiding_everything_clears_the_choice_and_the_plan() {
+        let mut p = panel();
+        p.choose("Breach");
+        assert!(!p.plan.is_empty());
+        p.set_hidden(&[
+            "Breach".to_string(),
+            "Ritual".to_string(),
+            "Vaal".to_string(),
+        ]);
+        assert!(p.chosen.is_none());
+        assert!(p.plan.is_empty());
+        assert!(p.selectable().is_empty());
+    }
+
+    /// The hidden list comes from the settings file and is compared on every
+    /// frame. Re-setting the same list must not ask for a frame: that would
+    /// repaint the window continuously at sixty hertz for nothing.
+    #[test]
+    fn setting_the_same_list_twice_asks_for_no_frame() {
+        let mut p = panel();
+        p.set_hidden(&["Vaal".to_string()]);
+        let _ = p.take_redraw();
+        p.set_hidden(&["Vaal".to_string()]);
+        assert!(!p.take_redraw(), "an unchanged list must not redraw");
     }
 }

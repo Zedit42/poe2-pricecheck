@@ -22,6 +22,14 @@ pub struct Draft {
     pub modifiers: Vec<String>,
     pub league: String,
     pub leagues: Vec<String>,
+    /// Category groups, by `static.json` id, with whether the picker shows
+    /// them. Ordered as `static.json` lists them so the window never reshuffles
+    /// under the cursor.
+    pub categories: Vec<(String, bool)>,
+    /// Seconds between refreshes in the category window.
+    pub refresh_secs: u64,
+    /// Open the category window from here. Not a stored value: a button.
+    pub open_categories: bool,
 }
 
 /// The modifiers that can be combined with a key. Any subset is allowed.
@@ -37,6 +45,12 @@ pub struct Actions {
     pub hotkey: Option<(String, Vec<String>)>,
     /// A league to search from now on.
     pub league: Option<String>,
+    /// The groups the picker shows, when that selection changed.
+    pub categories: Option<Vec<String>>,
+    /// A new refresh interval, in seconds.
+    pub refresh_secs: Option<u64>,
+    /// The user asked for the category window.
+    pub open_categories: bool,
 }
 
 impl Draft {
@@ -52,7 +66,44 @@ impl Draft {
                 .unwrap_or_else(|| cfg.hotkey_modifiers.clone()),
             league: s.league.clone().unwrap_or_else(|| cfg.league.clone()),
             leagues: leagues.to_vec(),
+            categories: Vec::new(),
+            refresh_secs: s.category_refresh_secs.unwrap_or(cfg.category_refresh_secs),
+            open_categories: false,
         }
+    }
+
+    /// Fills the category list, once `static.json` has been read.
+    ///
+    /// A group the settings file hides is unticked; everything else is ticked,
+    /// because a first launch should show the whole list. Called on every frame,
+    /// so an answer that is already there is left alone: refilling would undo a
+    /// tick the user just made.
+    pub fn refresh_categories(&mut self, groups: &[crate::category::Group], hidden: &[String]) {
+        if !self.categories.is_empty() || groups.is_empty() {
+            return;
+        }
+        self.categories = groups
+            .iter()
+            .map(|g| (g.id.clone(), !hidden.iter().any(|h| h == &g.id)))
+            .collect();
+    }
+
+    /// The groups the picker should offer, in `static.json` order.
+    pub fn visible_categories(&self) -> Vec<String> {
+        self.categories
+            .iter()
+            .filter(|(_, on)| *on)
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
+    /// The complement, which is what gets written to `state.toml`.
+    pub fn hidden_categories(&self) -> Vec<String> {
+        self.categories
+            .iter()
+            .filter(|(_, on)| !*on)
+            .map(|(id, _)| id.clone())
+            .collect()
     }
 
     /// The hotkey as the tray and the tip spell it.
@@ -113,6 +164,17 @@ impl Draft {
         if self.league != applied.league && !self.league.is_empty() {
             a.league = Some(self.league.clone());
         }
+        if self.categories != applied.categories && !self.categories.is_empty() {
+            a.categories = Some(self.visible_categories());
+        }
+        if self.refresh_secs != applied.refresh_secs {
+            a.refresh_secs = Some(self.refresh_secs);
+        }
+        // A button, not a value: the flag is set by the click and cleared by
+        // the caller, so it never reads as a change that is still pending.
+        if self.open_categories {
+            a.open_categories = true;
+        }
         a
     }
 
@@ -141,6 +203,15 @@ impl Draft {
         } else {
             Some(self.league.clone())
         };
+        if !self.categories.is_empty() {
+            let hidden = self.hidden_categories();
+            // An empty list is written as `Some([])`: "the user hid nothing" and
+            // "the user never chose" are different states, and only the second
+            // should fall back to showing everything after a `static.json`
+            // change adds a group.
+            s.category_hidden = Some(hidden);
+        }
+        s.category_refresh_secs = Some(self.refresh_secs);
     }
 }
 
@@ -280,5 +351,108 @@ mod tests {
         assert_eq!(s.league, Some("Runes of Aldur".to_string()));
         // And it survives the file.
         assert_eq!(Settings::parse(&s.to_toml()), s);
+    }
+}
+
+#[cfg(test)]
+mod category_tests {
+    use super::*;
+
+    fn groups() -> Vec<crate::category::Group> {
+        ["Breach", "Ritual", "Vaal"]
+            .iter()
+            .map(|id| crate::category::Group {
+                id: id.to_string(),
+                label: id.to_string(),
+                tags: vec![format!("{id}-tag")],
+            })
+            .collect()
+    }
+
+    fn draft() -> Draft {
+        let mut d = Draft::from(&Config::default(), &Settings::default(), &[]);
+        d.refresh_categories(&groups(), &[]);
+        d
+    }
+
+    /// A first launch shows every group: a hidden category is an opt-out, and
+    /// an empty settings file is not an opt-out.
+    #[test]
+    fn nothing_is_hidden_until_the_user_says_so() {
+        assert_eq!(draft().visible_categories(), ["Breach", "Ritual", "Vaal"]);
+        assert!(draft().hidden_categories().is_empty());
+    }
+
+    #[test]
+    fn a_stored_hidden_list_untickes_those_groups() {
+        let mut d = Draft::from(
+            &Config::default(),
+            &Settings {
+                category_hidden: Some(vec!["Ritual".into()]),
+                ..Default::default()
+            },
+            &[],
+        );
+        d.refresh_categories(&groups(), &["Ritual".into()]);
+        assert_eq!(d.visible_categories(), ["Breach", "Vaal"]);
+        assert_eq!(d.hidden_categories(), ["Ritual"]);
+    }
+
+    /// The list arrives after the window is open. Refilling on every frame
+    /// would undo the tick the user just made, so a filled list is left alone.
+    #[test]
+    fn a_second_frame_does_not_undo_a_click() {
+        let mut d = draft();
+        d.categories[0].1 = false;
+        d.refresh_categories(&groups(), &[]);
+        assert_eq!(d.visible_categories(), ["Ritual", "Vaal"]);
+    }
+
+    #[test]
+    fn an_empty_group_list_leaves_the_draft_alone() {
+        let mut d = Draft::from(&Config::default(), &Settings::default(), &[]);
+        d.refresh_categories(&[], &[]);
+        assert!(d.categories.is_empty());
+    }
+
+    /// Unticking a group is a change worth applying and worth writing.
+    #[test]
+    fn unticking_a_group_is_an_action() {
+        let applied = draft();
+        let mut d = applied.clone();
+        d.categories[1].1 = false;
+        let a = d.actions_since(&applied);
+        assert_eq!(
+            a.categories,
+            Some(vec!["Breach".to_string(), "Vaal".to_string()])
+        );
+        let mut s = Settings::default();
+        d.save_into(&mut s, &Config::default());
+        assert_eq!(s.category_hidden, Some(vec!["Ritual".to_string()]));
+    }
+
+    /// A refresh interval below the measured exchange policy would lock the user
+    /// out, so it is a change only when the loader would also accept it.
+    #[test]
+    fn a_new_refresh_interval_is_an_action() {
+        let applied = draft();
+        let mut d = applied.clone();
+        d.refresh_secs = 600;
+        assert_eq!(d.actions_since(&applied).refresh_secs, Some(600));
+        let mut s = Settings::default();
+        d.save_into(&mut s, &Config::default());
+        assert_eq!(s.category_refresh_secs, Some(600));
+    }
+
+    /// The button is a one-shot: it is set by the click, and the caller clears
+    /// it. A draft that keeps asking would reopen the window on every frame.
+    #[test]
+    fn the_open_button_fires_once() {
+        let applied = draft();
+        let mut d = applied.clone();
+        d.open_categories = true;
+        assert!(d.actions_since(&applied).open_categories);
+        d.open_categories = false;
+        assert!(!d.actions_since(&applied).open_categories);
     }
 }

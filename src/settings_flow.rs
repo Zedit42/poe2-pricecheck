@@ -28,6 +28,21 @@ pub struct Flow {
 }
 
 impl Flow {
+    /// Fills the category list once `static.json` has been read. Same rule as
+    /// the league list: only an empty list is filled, so a tick the user just
+    /// made is never undone by a late answer.
+    pub fn refresh_categories(&mut self, groups: &[crate::category::Group], hidden: &[String]) {
+        self.draft.refresh_categories(groups, hidden);
+    }
+
+    /// The category window button was handled. Cleared here rather than in the
+    /// window so the click cannot repeat on the next frame.
+    pub fn take_open_categories(&mut self) -> bool {
+        let was = self.draft.open_categories;
+        self.draft.open_categories = false;
+        was
+    }
+
     pub fn begin(cfg: &Config, settings: &Settings, leagues: &[String]) -> Flow {
         let d = Draft::from(cfg, settings, leagues);
         Flow {
@@ -76,6 +91,16 @@ impl Flow {
         self.applied.league = league.to_string();
     }
 
+    /// The category selection was recorded. Without this the same list would be
+    /// sent on every frame, and the picker would rebuild itself continuously.
+    pub fn mark_categories(&mut self) {
+        self.applied.categories = self.draft.categories.clone();
+    }
+
+    pub fn mark_refresh(&mut self, secs: u64) {
+        self.applied.refresh_secs = secs;
+    }
+
     /// Writes the choices into the settings file. Only values that differ from
     /// `config.toml` are stored; `save_into` makes that decision.
     pub fn finish(&self, settings: &mut Settings, cfg: &Config) {
@@ -112,6 +137,11 @@ pub fn record(actions: &Actions, cfg: &mut Config, settings: &mut Settings) -> V
         cfg.league = league.clone();
         settings.league = Some(league.clone());
         lines.push(format!("settings: league now {league}"));
+    }
+    if let Some(secs) = actions.refresh_secs {
+        cfg.category_refresh_secs = secs;
+        settings.category_refresh_secs = Some(secs);
+        lines.push(format!("settings: category refresh every {secs} s"));
     }
     lines
 }
@@ -238,6 +268,7 @@ mod tests {
             opacity: Some(64),
             hotkey: Some(("F7".into(), vec!["ctrl".into()])),
             league: None,
+            ..Default::default()
         };
         record(&actions, &mut cfg, &mut s);
         assert_eq!(cfg.overlay_opacity, 64);
