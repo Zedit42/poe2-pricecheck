@@ -28,6 +28,21 @@ jobs:
       - name: Format check
         run: cargo fmt --check
 
+      # Written for `leagues::current`, which was unit tested and unwired for two
+      # rounds while every request went to Standard. A module test cannot see
+      # that, so this looks for the call site itself. The baseline holds the
+      # items that are dead on purpose or not yet removed; anything new fails.
+      - name: Dead public scan
+        shell: python
+        run: |
+          import subprocess, sys
+          r = subprocess.run([sys.executable, "scripts/dead_public.py", "--selftest"])
+          if r.returncode != 0:
+              sys.exit("the dead-public matcher cannot see a known-dead item")
+          r = subprocess.run([sys.executable, "scripts/dead_public.py"])
+          if r.returncode != 0:
+              sys.exit("a public item has no call site outside the tests")
+
       - name: Clippy (warnings are errors)
         run: cargo clippy --all-targets -- -D warnings
 

@@ -1,0 +1,73 @@
+# Public items nothing outside their own tests uses, measured 2026-12-14.
+#
+# Each line is a deliberate keep or a bug not yet found. Adding a line needs a
+# reason here; the list is meant to shrink. `scripts/dead_public.py` fails on
+# anything not listed.
+#
+# THE BUG THIS TOOL WAS WRITTEN FOR -- found, not kept:
+#   leagues::current was written, unit tested, and unwired for two rounds while
+#   every request went to `Standard`. It is gone from this list because it is now
+#   called by `gui::effective_league`, which is what the tool is supposed to see.
+
+# --- kept on purpose -------------------------------------------------------
+# Test scaffolding: only reachable from `#[cfg(test)]`.
+diag.rs: append_for_test (fn)
+
+# Actually dead, not "kept". `main.rs` calls `gui::run_with` directly, so both
+# `gui::run` and `gui::run_current` are unreachable; `worker::capture_once` is a
+# second copy of what `main.rs::cmd_capture` does inline. Deleting them is a
+# cleanup, not a decision, and nothing calls them.
+gui.rs: run_current (fn)
+worker.rs: capture_once (fn)
+
+# --- known dead, to delete or wire (Phase 6) -------------------------------
+# Written for a streamed download progress bar that was never built: the launch
+# sequence reports per-file progress through `Stage::Downloading` instead.
+app.rs: begin_data (method)
+app.rs: data_file_done (method)
+
+# Written for the tip panel's own dismissal, then `gui::retire_tip` took over
+# (it has to close the panel *and* decide whether to save). Left behind.
+app.rs: dismiss (method)
+
+# The category window clones the plan and passes it to the worker directly, so
+# these three accessors have no caller. `is_busy` and `status_of` were for a
+# progress display that ended up reading the panel lock instead.
+category_panel.rs: next_batch (method)
+category_worker.rs: is_busy (method)
+category_worker.rs: status_of (method)
+
+# Chunking is done by `trade::first_page` (take 10) and `category::batches`
+# (chunks of 10), so this helper was superseded. Its tests still pass.
+fetch.rs: chunk (fn)
+
+# Statistics: printed by `stats --count` a release ago, replaced by the index
+# report. Useful and tested; keep, or delete with the command that used to want
+# them.
+index.rs: entry_count (method)
+index.rs: template_count (method)
+
+# A cheap "did the clipboard change" check, documented as reserved for Phase 4
+# and marked `#[allow(dead_code)]`. Phase 4 compares text instead.
+capture.rs: sequence_number (fn)
+
+# Overlay helpers the drawing replaced: the result block is drawn field by
+# field, and `opened_at_set` duplicates `opened_at.is_some()` at the one site
+# that asks.
+overlay.rs: opened_at_set (method)
+overlay.rs: result_line (method)
+
+# Rate limit: `suggested_wait` predates `session::block_clock`, which is what
+# the countdown reads now. `exchange_remaining` has no window that displays it
+# (the category window shows its own status instead).
+ratelimit.rs: suggested_wait (method)
+session.rs: exchange_remaining (method)
+
+# `Session::block_clock` is used by the tests and by `prices`, which reaches the
+# same field through `Client`. Kept as the public way to ask.
+session.rs: block_clock (method)
+
+# The tray knows it is installed; nothing asks. The two log lines that check the
+# shell directly (`TrayIcon::rect`) are the real answer, and `is_attached` reads
+# the menu text, which is weaker.
+tray.rs: is_attached (method)
