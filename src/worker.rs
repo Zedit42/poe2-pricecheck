@@ -109,8 +109,10 @@ fn launch(
         ));
     }
 
-    // Build the index once. A parse failure here means the downloaded file is
-    // wrong, which the user can only fix by retrying.
+    forget_index_after_download(index, &missing);
+
+    // Build the index once per stats file. A parse failure here means the
+    // downloaded file is wrong, which the user can only fix by retrying.
     if index.lock().map(|g| g.is_none()).unwrap_or(false) {
         let body = cache.read("stats").map_err(|e| e.to_string())?;
         let root = Root::parse(&body).map_err(|e| e.to_string())?;
@@ -122,6 +124,28 @@ fn launch(
     crate::diag::log("data ready, index built");
     let _ = tx.send(Msg::Stage(Stage::Ready));
     Ok(())
+}
+
+/// Drops the built index when the file it was built from was just replaced.
+///
+/// Measured 2026-12-14 by reading the only two places that touched the slot: the
+/// launch sequence built it when `is_none()`, and nothing ever set it back. So
+/// when the TTL ran out the new `stats.json` was downloaded and the rebuild was
+/// skipped, which left the previous season's stat list answering until the
+/// process was restarted by hand. The TTL downloaded the file and meant nothing.
+///
+/// Only `stats` feeds the index; `items` and `static` do not, and dropping it
+/// for them would cost a rebuild for nothing.
+fn forget_index_after_download(index: &SharedIndex, downloaded: &[&str]) {
+    if !downloaded.contains(&"stats") {
+        return;
+    }
+    if let Ok(mut slot) = index.lock() {
+        if slot.is_some() {
+            crate::diag::log("data: stats replaced, dropping the built index");
+            *slot = None;
+        }
+    }
 }
 
 /// Capture one item and build the panel's selection. Called from the window
@@ -223,5 +247,47 @@ mod tests {
     #[test]
     fn capture_budget_matches_the_capture_module() {
         assert_eq!(CAPTURE_BUDGET, Duration::from_millis(400));
+    }
+}
+
+#[cfg(test)]
+mod season_tests {
+    use super::*;
+
+    fn built_slot() -> SharedIndex {
+        let slot: SharedIndex = Default::default();
+        let body = std::fs::read_to_string("tests/corpus/stats-full.json").unwrap();
+        let root = crate::stats::Root::parse(&body).unwrap();
+        *slot.lock().unwrap() = Some(Index::build(&root));
+        slot
+    }
+
+    /// A new season is a new `stats.json`, and the index is built from it.
+    ///
+    /// Measured 2026-12-14 by reading the only two places that touch the slot:
+    /// `launch` built it when `is_none()`, and nothing ever set it back to
+    /// `None`. So when the TTL ran out the file was downloaded, the rebuild was
+    /// skipped, and last season's stat list kept answering until the process was
+    /// restarted by hand. This test names the state that has to hold instead.
+    #[test]
+    fn a_downloaded_stats_file_drops_the_old_index() {
+        let slot = built_slot();
+        assert!(slot.lock().unwrap().is_some());
+
+        forget_index_after_download(&slot, &["stats"]);
+
+        assert!(
+            slot.lock().unwrap().is_none(),
+            "a new stats.json must not leave the old index in place"
+        );
+    }
+
+    /// The other two files do not feed the index. Dropping it for them would
+    /// cost a rebuild of 855 KB of JSON for nothing.
+    #[test]
+    fn a_downloaded_items_file_keeps_the_index() {
+        let slot = built_slot();
+        forget_index_after_download(&slot, &["items", "static"]);
+        assert!(slot.lock().unwrap().is_some());
     }
 }

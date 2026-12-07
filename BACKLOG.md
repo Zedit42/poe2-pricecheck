@@ -27,6 +27,20 @@ both symptoms.
 
 ## Overlay
 
+### The category section of the settings window has never been clicked
+
+**What.** Fourteen tick boxes, a refresh slider and an "open the category
+window" button. The grid draws in a headless frame, the hidden list round-trips
+through `state.toml`, unticking a group is proved to move the panel's choice
+(`category_panel::hidden_tests`), and the measurement path shows the count line
+in the log (`settings: category picker shows 12 of 14 group(s)`). No person has
+ticked one of those boxes.
+
+**Why not done.** It needs a Windows run with a person in front of it.
+
+**What closes it.** A screenshot with a group unticked, and the picker in the
+category window without it.
+
 ### The settings window is connected but has never been clicked
 
 **What.** Tray → `Settings` opens a window with an opacity slider, a hotkey
@@ -161,6 +175,43 @@ a result. A real number comes only from a real hotkey.
 
 **What closes it.** One Windows run with the game open. The log line is
 `overlay visible after N ms (hotkey to first frame)`.
+
+### Fixed: a downloaded stats file did not rebuild the index
+
+**What.** The season question, answered by reading the code rather than
+assuming. The launch sequence checked freshness, downloaded whatever the TTL had
+expired, and then built the index only `if index.is_none()`. Nothing ever set
+the slot back to `None`. So the first launch built the index, and every later
+run that downloaded a new `stats.json` kept answering from the old one.
+
+**Why that matters.** A new season changes the stat list. The download happened,
+the TTL looked like it worked, and the panel silently kept matching against last
+season's templates until the process was restarted by hand. The user's symptom
+would have been "the new mods never match", which reads like a parser bug.
+
+**What fixed it.** `worker::forget_index_after_download` drops the index when
+`stats` was among the downloaded files, and leaves it alone for `items` and
+`static` (they do not feed it, and a rebuild is 855 KB of JSON).
+`worker::season_tests` holds both halves.
+
+**What is still not measured.** That a real season change produces a different
+`stats.json` with new stat ids. The mechanism is tested; the event has not
+happened in front of this build.
+
+### The category picker's request cost is arithmetic for the large groups
+
+**What.** 14 groups, each priced through the exchange endpoint in batches of 10
+`want` tags (measured cap). Ritual is 8 batches and was watched going out:
+`category fetch: 8 batch(es) for Ritual in Forbidden Rites`, 76 tags, 0 refusals.
+Runes is 213 tags, 22 batches, and has never been priced end to end.
+
+**Why not done.** It is the same code path with a larger list, so the expected
+result is "22 requests, the governor waits, prices arrive". That expectation is
+not a measurement, and a window that looks frozen for a minute on Runes would be
+a real complaint.
+
+**What closes it.** One run with Runes chosen, the log showing all 22 batches and
+the wall clock time.
 
 ## Query model
 
