@@ -89,6 +89,14 @@ pub struct Panel {
     /// Set when the caller should draw a frame: data arrived, or the user did
     /// something. Reading it clears it.
     redraw: bool,
+    /// Frames drawn between the start and the end of the last drag, and how
+    /// many times the position was written down for it.
+    ///
+    /// Kept because the window used to shake while being dragged and the cause
+    /// was a position write per frame. A number that is not 1 is the bug.
+    pub drag_frames: u32,
+    /// Position writes made during the last drag.
+    pub drag_writes: u32,
 }
 
 impl Default for Panel {
@@ -106,8 +114,21 @@ impl Default for Panel {
             done: 0,
             hidden: Vec::new(),
             redraw: false,
+            drag_frames: 0,
+            drag_writes: 0,
         }
     }
+}
+
+/// What a frame of dragging the window asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Drag {
+    /// Not dragging.
+    None,
+    /// Ask the window manager to move the window. Never a position of our own.
+    Move,
+    /// The drag ended: the position is final and worth writing down.
+    Finish,
 }
 
 impl Panel {
@@ -315,8 +336,51 @@ impl Panel {
         std::mem::take(&mut self.redraw)
     }
 
+    /// Counts a frame painted while the window is being dragged.
+    pub fn note_drag_frame(&mut self) {
+        self.drag_frames = self.drag_frames.saturating_add(1);
+    }
+
+    /// Counts one write of the window's position.
+    pub fn note_drag_write(&mut self) {
+        self.drag_writes = self.drag_writes.saturating_add(1);
+    }
+
+    /// The line written when a drag ends, so the count can be compared with the
+    /// frames the loop actually drew.
+    pub fn drag_report(&self) -> String {
+        format!(
+            "category window dragged: {} frame(s), {} position write(s), at {:?}",
+            self.drag_frames, self.drag_writes, self.at
+        )
+    }
+
     pub fn request_redraw(&mut self) {
         self.redraw = true;
+    }
+
+    /// What one frame of the drag strip should do.
+    ///
+    /// Split out from the drawing because the bug it fixes was invisible there:
+    /// the window followed `outer_rect.min + drag_delta`, and `drag_delta` is
+    /// the travel since the drag *started*, so every frame added the whole
+    /// distance again and the window overshot and snapped back. The rule that
+    /// replaces it is one line ("the window manager moves it"), and this is
+    /// where it can be tested without a mouse.
+    pub fn drag_step(&mut self, dragged: bool, stopped: bool, outer: Option<(f32, f32)>) -> Drag {
+        if dragged {
+            self.note_drag_frame();
+            return Drag::Move;
+        }
+        if stopped {
+            if let Some(p) = outer {
+                self.at = Some(p);
+                self.note_drag_write();
+            }
+            self.redraw = true;
+            return Drag::Finish;
+        }
+        Drag::None
     }
 }
 
@@ -462,6 +526,62 @@ mod tests {
         p.set_groups(vec![group("Ritual", 10)]);
         assert!(p.chosen.is_none());
         assert!(p.quotes.is_empty());
+    }
+
+    /// The window shook while being dragged: the position followed
+    /// `outer_rect.min + drag_delta`, and `drag_delta` is the whole travel since
+    /// the drag started, so each frame added it all over again. The rule now is
+    /// that a drag asks the window manager to move the window and this code
+    /// never computes a position of its own.
+    #[test]
+    fn a_drag_asks_the_window_manager_and_never_computes_a_position() {
+        let mut p = Panel {
+            at: Some((100.0, 100.0)),
+            ..Panel::default()
+        };
+        // Every frame of a nine-frame drag reports the same rect, because the
+        // window manager has not moved it yet in this test.
+        for _ in 0..9 {
+            assert_eq!(p.drag_step(true, false, Some((100.0, 100.0))), Drag::Move);
+        }
+        assert_eq!(p.at, Some((100.0, 100.0)), "the drag must not set `at`");
+        assert_eq!(p.drag_frames, 9);
+        assert_eq!(p.drag_writes, 0, "nothing is written while dragging");
+
+        // The end of the drag reads where the window actually is, once.
+        assert_eq!(p.drag_step(false, true, Some((140.0, 132.0))), Drag::Finish);
+        assert_eq!(p.at, Some((140.0, 132.0)));
+        assert_eq!(p.drag_writes, 1, "one write per drag, not one per frame");
+    }
+
+    #[test]
+    fn a_finished_drag_asks_for_one_last_frame() {
+        let mut p = Panel::default();
+        let _ = p.take_redraw();
+        p.drag_step(false, true, Some((10.0, 20.0)));
+        assert!(p.take_redraw(), "the new position has to be drawn");
+        assert!(!p.take_redraw());
+    }
+
+    #[test]
+    fn a_drag_with_no_window_rect_still_ends() {
+        // A drag that ends on a frame where egui has no `outer_rect` must not
+        // leave the state half-way: the drag is over either way.
+        let mut p = Panel {
+            at: Some((5.0, 5.0)),
+            ..Panel::default()
+        };
+        assert_eq!(p.drag_step(false, true, None), Drag::Finish);
+        assert_eq!(p.at, Some((5.0, 5.0)), "the old position is kept");
+        assert_eq!(p.drag_writes, 0);
+    }
+
+    #[test]
+    fn a_still_window_asks_for_nothing() {
+        let mut p = Panel::default();
+        assert_eq!(p.drag_step(false, false, Some((1.0, 1.0))), Drag::None);
+        assert_eq!(p.drag_frames, 0);
+        assert_eq!(p.drag_writes, 0);
     }
 
     #[test]

@@ -771,11 +771,19 @@ impl Ui {
     /// exist and get painted, and the log counts them. After that a frame is
     /// drawn only when something is open.
     fn should_draw(&self) -> bool {
-        self.frames < 5
-            || self.overlay.open
-            || self.panels.any_open()
-            || self.settings_open
-            || self.quitting
+        draws_anything(DrawState {
+            frames: self.frames,
+            overlay: self.overlay.open,
+            panels: self.panels.any_open(),
+            settings: self.settings_open,
+            category: self.category_open(),
+            quitting: self.quitting,
+        })
+    }
+
+    /// Whether the category window is on screen.
+    fn category_open(&self) -> bool {
+        self.category.lock().map(|p| p.open).unwrap_or(false)
     }
 
     /// Everything the status screen shows, gathered where it can be tested.
@@ -1249,6 +1257,33 @@ impl Ui {
     }
 }
 
+/// What is on screen, gathered so the rule can be tested without a window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DrawState {
+    pub frames: u64,
+    pub overlay: bool,
+    pub panels: bool,
+    pub settings: bool,
+    pub category: bool,
+    pub quitting: bool,
+}
+
+/// Whether this frame has anything to paint.
+///
+/// The first few frames are always drawn: they are what makes the root window
+/// exist, and the log counts them. After that a frame is drawn only while
+/// something is open.
+///
+/// `category` is here because it was missing, and the cost of that was measured
+/// 2026-12-16: an immediate viewport only exists while the frame that draws it
+/// runs, so five frames after launch the category window was destroyed, and it
+/// only came back when the price panel opened — which is why the two windows
+/// looked as if they shared one life. The two are independent: this list is the
+/// only place either is mentioned together, and both entries are "is it open".
+pub fn draws_anything(s: DrawState) -> bool {
+    s.frames < 5 || s.overlay || s.panels || s.settings || s.category || s.quitting
+}
+
 impl eframe::App for Ui {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.pump(ctx);
@@ -1264,10 +1299,12 @@ impl eframe::App for Ui {
             // took a second Windows run to explain. One line, only when the
             // answer changes, so an idle process still writes nothing.
             let why = format!(
-                "no frame: {} frame(s), overlay open={}, panels open={}, quitting={}",
+                "no frame: {} frame(s), overlay open={}, panels open={}, settings open={}, category open={}, quitting={}",
                 self.frames,
                 self.overlay.open,
                 self.panels.any_open(),
+                self.settings_open,
+                self.category_open(),
                 self.quitting
             );
             self.skips += 1;
@@ -1410,7 +1447,13 @@ impl eframe::App for Ui {
 
         // The tool window style has to be re-applied when a viewport appears:
         // egui creates a fresh native window for each one.
-        if self.overlay.open || self.panels.any_open() || self.settings_open {
+        // The category window is in this list for the same reason as the other
+        // two: it is a viewport of its own, so it is a native window of its own
+        // and needs the tool window style applied when it appears. It was
+        // missing here as well as in `draws_anything`, which is why it was the
+        // only one of the three that still showed in Alt+Tab.
+        if self.overlay.open || self.panels.any_open() || self.settings_open || self.category_open()
+        {
             let r = crate::win_style::apply();
             if r.applied > 0 {
                 diag::log(&format!("tool window style: process {}", r.line()));
@@ -1635,6 +1678,80 @@ pub fn run_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn base() -> DrawState {
+        DrawState {
+            frames: 40,
+            overlay: false,
+            panels: false,
+            settings: false,
+            category: false,
+            quitting: false,
+        }
+    }
+
+    /// The category window died five frames after launch and came back only
+    /// when the price panel opened. The rule that caused it is `should_draw`,
+    /// which did not mention the category window at all; the reading is in
+    /// `draws_anything`. These tests state the three things the user asked for
+    /// as rules.
+    #[test]
+    fn the_category_window_draws_frames_by_itself() {
+        let mut s = base();
+        assert!(!draws_anything(s), "an idle process draws nothing");
+        s.category = true;
+        assert!(
+            draws_anything(s),
+            "an open category window is a reason to draw, with no price panel open"
+        );
+    }
+
+    #[test]
+    fn closing_the_price_panel_leaves_the_category_window_drawing() {
+        // Both open, then the price panel closes: the category window is still
+        // a reason to draw. The two are independent, and this is the line that
+        // says so.
+        let mut s = base();
+        s.overlay = true;
+        s.category = true;
+        assert!(draws_anything(s));
+        s.overlay = false;
+        assert!(
+            draws_anything(s),
+            "the category window must not close with the price panel"
+        );
+    }
+
+    #[test]
+    fn the_price_panel_is_not_needed_to_open_the_category_window() {
+        let mut s = base();
+        s.category = true;
+        s.overlay = false;
+        assert!(draws_anything(s));
+        // And the reverse: opening the price panel does not need the category
+        // window either.
+        s.category = false;
+        s.overlay = true;
+        assert!(draws_anything(s));
+    }
+
+    #[test]
+    fn the_first_frames_are_drawn_whatever_is_open() {
+        let mut s = base();
+        s.frames = 0;
+        assert!(draws_anything(s), "the root window has to be created");
+        s.frames = 4;
+        assert!(draws_anything(s));
+        s.frames = 5;
+        assert!(!draws_anything(s), "the first-frames rule must end");
+    }
+
+    #[test]
+    fn quitting_always_draws() {
+        let mut s = base();
+        s.quitting = true;
+        assert!(draws_anything(s));
+    }
 
     #[test]
     fn the_tip_always_closes() {

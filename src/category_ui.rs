@@ -44,7 +44,13 @@ pub fn draw(ctx: &egui::Context, panel: &mut Panel) -> Option<Actions> {
         .with_decorations(false)
         .with_always_on_top()
         .with_taskbar(false)
-        .with_resizable(false);
+        .with_resizable(false)
+        // `ViewportCommand::StartDrag` is a no-op on a window without focus:
+        // `egui-winit` checks `window.has_focus()` before calling
+        // `drag_window()`. The price panel has this flag and the category
+        // window did not, so switching the drag to the same code without it
+        // would have made the window not move at all.
+        .with_active(true);
 
     let open_flag = panel.open;
     ctx.show_viewport_immediate(
@@ -64,20 +70,30 @@ pub fn draw(ctx: &egui::Context, panel: &mut Panel) -> Option<Actions> {
                         egui::Rounding::same(crate::overlay_ui::theme::ROUNDING),
                         crate::overlay_ui::theme::BAR,
                     );
-                    if bar.dragged() {
-                        if let Some(rect) = ctx.input(|i| i.viewport().outer_rect) {
-                            let moved = rect.min + bar.drag_delta();
-                            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(moved));
-                            panel.at = Some((moved.x, moved.y));
-                        }
+                    // The window manager moves the window, and egui only
+                    // reports where it ended up. This is the same drag the
+                    // price panel uses, and it is not a preference:
+                    // `Response::drag_delta` is the delta since the drag
+                    // *started*, not since the last frame, so
+                    // `rect.min + drag_delta()` adds the whole travel again on
+                    // every frame and the window overshoots and snaps back.
+                    // Measured 2026-12-16 on a Windows drag: the window shook,
+                    // and the cause was that one line.
+                    if bar.drag_started() {
+                        panel.drag_frames = 0;
+                        panel.drag_writes = 0;
                     }
-                    // The position is only written when the drag ends: writing
-                    // per frame would rewrite the file sixty times a second.
-                    if bar.drag_stopped() {
-                        if let Some(rect) = ctx.input(|i| i.viewport().outer_rect) {
-                            panel.at = Some((rect.min.x, rect.min.y));
+                    let outer = ctx
+                        .input(|i| i.viewport().outer_rect)
+                        .map(|r| (r.min.x, r.min.y));
+                    match panel.drag_step(bar.dragged(), bar.drag_stopped(), outer) {
+                        crate::category_panel::Drag::Move => {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
                         }
-                        panel.request_redraw();
+                        crate::category_panel::Drag::Finish => {
+                            crate::diag::log(&panel.drag_report());
+                        }
+                        crate::category_panel::Drag::None => {}
                     }
 
                     ui.horizontal(|ui| {

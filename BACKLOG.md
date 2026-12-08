@@ -475,3 +475,31 @@ rate.
 
 **Refused by rule, not by effort.** Anything that sends a key or text into the
 game: hideout macros, auto-reply, automatic responses. One key, one action.
+
+## Two windows, one life (fixed 0.10.0)
+
+`should_draw` listed the overlay, the panels and the settings window, and not the
+category window. Measured 2026-12-16: an immediate viewport only exists while the
+frame that draws it runs — egui drops the child viewport with "it was never used
+this pass" and eframe destroys the native window — so five frames after launch
+the category window was gone, and it came back only when the price panel opened.
+That is exactly why the two looked as if they shared one life.
+
+Fixed: `draws_anything` now takes the category window as one more reason, the
+tool window style is applied when it appears (it was the only one of the three
+still showing in Alt+Tab), and the tests state the user's three rules directly.
+
+## The category window shook while dragged (fixed 0.10.0)
+
+The drag strip followed `outer_rect.min + drag_delta`. `drag_delta` is the travel
+since the drag *started*, not since the last frame, so every frame added the
+whole distance again: the window overshot and snapped back.
+
+Fixed: the same code the price panel uses. A drag sends
+`ViewportCommand::StartDrag` and lets the window manager move the window; the
+position is read once, when the drag ends. `with_active(true)` had to be added
+too, because `egui-winit` checks `window.has_focus()` before calling
+`drag_window()` and quietly does nothing without it.
+
+Measured after the fix, macOS, `gui --categories --category Breach --quit-after
+45`: the window priced four batches with **no price panel open at any point**.
