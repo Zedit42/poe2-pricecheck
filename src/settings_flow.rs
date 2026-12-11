@@ -252,8 +252,13 @@ mod tests {
         };
         let lines = record(&actions, &mut cfg, &mut s);
         assert_eq!(cfg.league, "Runes of Aldur");
-        assert!(cfg.search_path().ends_with("Runes%20of%20Aldur"));
         assert_eq!(s.league, Some("Runes of Aldur".to_string()));
+        // The URL is no longer built here. What has to hold is that the choice
+        // reaches the one function that decides the league, list or no list.
+        assert_eq!(
+            crate::leagues::pick(s.league.as_deref(), &[], &cfg.league),
+            "Runes of Aldur"
+        );
         assert_eq!(
             lines,
             vec!["settings: league now Runes of Aldur".to_string()]

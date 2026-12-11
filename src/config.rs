@@ -183,13 +183,6 @@ impl Config {
         }
         format!("{}+{}", self.hotkey_modifiers.join("+"), self.hotkey)
     }
-
-    pub fn search_path(&self) -> String {
-        format!(
-            "https://www.pathofexile.com/api/trade2/search/poe2/{}",
-            urlencode(&self.league)
-        )
-    }
 }
 
 /// Reads the `[query]` table. Every key is optional; a wrong value is an error
@@ -345,13 +338,6 @@ mod tests {
     fn user_agent_without_contact_is_rejected() {
         let err = Config::parse("[api]\nuser_agent = \"something\"").unwrap_err();
         assert!(format!("{err}").contains("contact"));
-    }
-
-    #[test]
-    fn league_is_url_encoded() {
-        let cfg = Config::parse("[league]\nname = \"HC Standard\"").unwrap();
-        let p = cfg.search_path();
-        assert!(p.ends_with("/HC%20Standard"), "path: {p}");
     }
 
     #[test]

@@ -132,10 +132,17 @@ impl Client {
         newest
     }
 
-    /// The league changed in the settings window. The next search uses it.
-    pub fn set_league(&self, _path: String) {
+    /// The league to search. Taken by name, not by URL: the worker builds the
+    /// URL itself, so a caller cannot hand it a malformed one.
+    ///
+    /// Measured 2026-12-11: this took a full search path and pulled the league
+    /// back out of it, which meant the only caller had to have already decided
+    /// the league. There was exactly one caller and it passed
+    /// `cfg.search_path()`, so a season turn-over never reached the price
+    /// panel. A name is what the decision produces now.
+    pub fn set_league(&self, league: &str) {
         if let Ok(mut l) = self.league.lock() {
-            *l = league_from_path(&_path);
+            *l = league.to_string();
         }
     }
 
@@ -278,51 +285,5 @@ mod tests {
         };
         assert_eq!(o.total, 34);
         assert!(o.error.is_none());
-    }
-}
-
-/// The league name out of a search path, which is where the settings window
-/// hands it over. Kept small and tested: a wrong league is a 404 on every
-/// search, and the panel would look merely empty.
-fn league_from_path(path: &str) -> String {
-    let tail = path.rsplit('/').next().unwrap_or("");
-    percent_decode(tail)
-}
-
-fn percent_decode(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'%' && i + 2 < b.len() {
-            let hex = std::str::from_utf8(&b[i + 1..i + 3]).unwrap_or("");
-            if let Ok(v) = u8::from_str_radix(hex, 16) {
-                out.push(v);
-                i += 3;
-                continue;
-            }
-        }
-        out.push(b[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).to_string()
-}
-
-#[cfg(test)]
-mod league_tests {
-    use super::*;
-
-    #[test]
-    fn the_league_is_read_back_out_of_the_path() {
-        assert_eq!(
-            league_from_path("https://www.pathofexile.com/api/trade2/search/poe2/Standard"),
-            "Standard"
-        );
-        assert_eq!(
-            league_from_path(
-                "https://www.pathofexile.com/api/trade2/search/poe2/Runes%20of%20Aldur"
-            ),
-            "Runes of Aldur"
-        );
     }
 }

@@ -134,7 +134,7 @@ show_tip = true
 panel_x = 640               # where you dragged the panel
 panel_y = 300
 opacity = 70                # only when it differs from config.toml
-league = "Forbidden Rites"  # only when you picked one
+league = "Conquerors of Wraeclast"  # only when you picked one
 category_hidden = ["Vaal"]  # groups the picker does not offer
 category_refresh_secs = 300
 ```

@@ -41,7 +41,15 @@ fn a_burst_of_twelve_searches_is_throttled_instead_of_refused() {
     }
 
     let cfg = config::Config::default();
-    let url = cfg.search_path();
+    // Same rule as the application: the league is chosen by `leagues::pick`,
+    // and the URL is built from the name. There is no path helper any more,
+    // because building a URL from the config file alone is what made a season
+    // turn-over search the old league.
+    let league = poe2_pricecheck_lib::leagues::pick(None, &[], &cfg.league);
+    let url = format!(
+        "https://www.pathofexile.com/api/trade2/search/poe2/{}",
+        config::urlencode(&league)
+    );
     let mut session = Session::new(&cfg.user_agent);
 
     // A previous run may have left a block in place. Waiting it out first is

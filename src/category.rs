@@ -1,16 +1,29 @@
 //! Which items belong to which mechanic, and what a category costs to price.
 //!
 //! The groups come from `trade2/data/static.json`, which the tool already
-//! caches for the item index: 15 groups, 14 of them named. Measured 2026-12-06
-//! on the cached file:
+//! caches for the item index. Measured twice, and the season turn-over changed
+//! the list, which is why nothing here is hard-coded:
 //!
-//!   Currency 40, Fragments 32, Verisium 28, Runes 213, Expedition 40,
-//!   Vaal 68, Delirium 29, Breach 35, Ritual 76, Abyssal Bones 16,
-//!   Essences 84, Uncut Gems 45, Lineage Support Gems 76, Waystones 16,
-//!   Misc 0 (no label, no entries)
+//!   2026-12-06 (old season), 16 groups, 14 named:
+//!     Currency 40, Fragments 32, Verisium 28, Runes 213, Expedition 40,
+//!     Vaal 68, Delirium 29, Breach 35, Ritual 76, Abyssal Bones 16,
+//!     Essences 84, Uncut Gems 45, Lineage Support Gems 76, Waystones 16,
+//!     Misc 0 (no label, no entries)
+//!
+//!   2026-12-11 (new season), 16 groups, 14 of them with entries:
+//!     Currency 38, Fragments 35, Forgemarks & Bloodmarks 18, Verisium 25,
+//!     Runes 146, Expedition 34, Vaal 68, Delirium 29, Breach 34, Ritual 76,
+//!     Abyssal Bones 16, Essences 82, Uncut Gems 45, Waystones 16,
+//!     Lineage Support Gems 0, Misc 0
+//!
+//! `Forgemarks & Bloodmarks` is new; `Lineage Support Gems` kept its group but
+//! lost every entry, so it disappears from the picker by the empty-group rule
+//! rather than by an edit. The count is fourteen both times by coincidence: the
+//! names are not the same fourteen.
 //!
 //! So no hand-written list is needed: the game's own grouping is the category
-//! list. `Misc` is dropped because it has no label and no entries.
+//! list. An unnamed or empty group is dropped because an empty tab is a dead
+//! end.
 
 use serde_json::Value;
 

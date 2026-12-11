@@ -17,6 +17,7 @@ use poe2_pricecheck_lib::fetch;
 use poe2_pricecheck_lib::http;
 use poe2_pricecheck_lib::index::Index;
 use poe2_pricecheck_lib::item_class;
+use poe2_pricecheck_lib::leagues;
 use poe2_pricecheck_lib::parser::{self, ItemClass};
 use poe2_pricecheck_lib::query::{self, Selection};
 use poe2_pricecheck_lib::session;
@@ -596,6 +597,29 @@ fn main() {
     }
 }
 
+/// The league a command-line search uses: the cached list, or the file when
+/// there is no list. The same rule as `leagues::pick`, with no user choice
+/// because the command line has no settings window.
+fn league_now(cache: &Cache, cfg: &config::Config) -> String {
+    let listed: Vec<String> = match leagues::cached(cache) {
+        Some(l) => l.into_iter().map(|x| x.id).collect(),
+        // No cached list: ask once and keep it. A failure is not fatal here —
+        // the file still names a league, and refusing to search because the
+        // league list is down would be worse than searching a stale name.
+        None => {
+            let client = http::Client::new(&cfg.user_agent);
+            match leagues::fetch(&client, cache) {
+                Ok(l) => l.into_iter().map(|x| x.id).collect(),
+                Err(e) => {
+                    eprintln!("  league : the list could not be fetched ({e})");
+                    Vec::new()
+                }
+            }
+        }
+    };
+    leagues::pick(None, &listed, &cfg.league)
+}
+
 /// Phase 3 CLI: search the trade API with the selected rows, fetch the first
 /// page, print the prices.
 ///
@@ -640,7 +664,16 @@ fn cmd_search(c: &Cache, cfg: &config::Config, file: &str, all: bool) -> Result<
     );
 
     let mut session = session::Session::new(&cfg.user_agent);
-    let url = cfg.search_path();
+    // Same decision the windows make. `search_path()` reads `config.toml` and
+    // nothing else, so on its own it searches last season's league after a
+    // turn-over — measured 2026-12-11, when the config still said `Standard`
+    // and the live list held `Conquerors of Wraeclast`.
+    let league = league_now(c, cfg);
+    let url = format!(
+        "https://www.pathofexile.com/api/trade2/search/poe2/{}",
+        config::urlencode(&league)
+    );
+    println!("  league : {league}");
 
     let found = session.search(&url, &sel).map_err(Error::Http)?;
     println!(

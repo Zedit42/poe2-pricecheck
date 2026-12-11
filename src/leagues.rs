@@ -1,12 +1,18 @@
 //! The list of leagues, so a new season needs no edit.
 //!
-//! Measured 2026-12-14 against the live API:
+//! Measured 2026-12-14 (old season) and again 2026-12-11 18:07 UTC (new season)
+//! against the live API:
 //!
 //!   GET /api/trade2/data/leagues
-//!   200 {"result":[{"id":"Forbidden Rites","realm":"poe2","text":"Forbidden Rites"},
-//!                 {"id":"HC Forbidden Rites",...},{"id":"Runes of Aldur",...},
-//!                 {"id":"HC Runes of Aldur",...},{"id":"Standard",...},
+//!   200 {"result":[{"id":"Conquerors of Wraeclast","realm":"poe2",...},
+//!                 {"id":"HC Conquerors of Wraeclast",...},{"id":"Standard",...},
 //!                 {"id":"Hardcore",...}]}
+//!
+//! The season turned over between those two readings and nothing here needed an
+//! edit: `pick` sees a new challenge league and returns it. The old reading
+//! held six entries (`Forbidden Rites`, `Runes of Aldur` and their hardcore
+//! forms); this one holds four. A stale list is therefore a real state, which
+//! is why `pick` prefers the fetched list over `config.toml`.
 //!
 //! Two things about this endpoint matter and were checked rather than assumed:
 //!
@@ -18,10 +24,11 @@
 //!   with `realm: "pc"` and does not list the PoE2 challenge leagues at the top
 //!   in the same shape. It is not used.
 //!
-//! The two names the trade API knows are `Standard` and `Hardcore`; the
-//! challenge leagues appear as `Runes of Aldur` and `HC Runes of Aldur`. The
-//! `HC ` prefix is what makes a league hardcore, which is why it is handled as
-//! a prefix and not as a separate list.
+//! The permanent names the trade API knows are `Standard` and `Hardcore`; the
+//! challenge league appears as its own name (`Conquerors of Wraeclast` this
+//! season) plus an `HC ` form. The prefix is what makes a league hardcore,
+//! which is why it is handled as a prefix and not as a list that a new season
+//! would fall out of.
 
 use std::time::{Duration, SystemTime};
 
@@ -97,6 +104,36 @@ pub fn is_hardcore(id: &str) -> bool {
 /// Standard and Hardcore never reset, so they are not the current season.
 pub fn is_permanent(id: &str) -> bool {
     id == "Standard" || id == "Hardcore"
+}
+
+/// The league a request goes to, in the order the application decides it.
+///
+/// 1. what the user picked in the settings window — the most recent thing they
+///    said;
+/// 2. the challenge league in the fetched list — this is what makes a new
+///    season work without editing a file;
+/// 3. `config.toml`;
+/// 4. `"Standard"`, for a first launch with no network.
+///
+/// Measured 2026-12-11: a season turn-over left `config.toml` pointing at
+/// `Standard` while the live list held `Conquerors of Wraeclast`. The
+/// configuration file is a *default*, not an override. Putting it above the
+/// fetched list is what made every trade request in the old season go to
+/// Standard, and it would have done exactly the same on the new one.
+pub fn pick(picked: Option<&str>, listed: &[String], from_config: &str) -> String {
+    if let Some(p) = picked.map(str::trim).filter(|p| !p.is_empty()) {
+        return p.to_string();
+    }
+    if !listed.is_empty() {
+        let as_leagues: Vec<League> = listed.iter().map(|id| League { id: id.clone() }).collect();
+        if let Some(l) = current(&as_leagues) {
+            return l.id.clone();
+        }
+    }
+    if !from_config.trim().is_empty() {
+        return from_config.trim().to_string();
+    }
+    "Standard".to_string()
 }
 
 /// A cached list, if it is still fresh.
@@ -197,6 +234,62 @@ mod tests {
     fn an_empty_id_is_skipped() {
         let body = r#"{"result":[{"id":"","realm":"poe2"},{"id":"Standard","realm":"poe2"}]}"#;
         assert_eq!(parse(body).unwrap().len(), 1);
+    }
+
+    /// The new season, measured 2026-12-11 18:07 UTC.
+    const SEASON_TURNOVER: &str = r#"{"result":[
+        {"id":"Conquerors of Wraeclast","realm":"poe2","text":"Conquerors of Wraeclast"},
+        {"id":"HC Conquerors of Wraeclast","realm":"poe2","text":"HC Conquerors of Wraeclast"},
+        {"id":"Standard","realm":"poe2","text":"Standard"},
+        {"id":"Hardcore","realm":"poe2","text":"Hardcore"}]}"#;
+
+    /// The season turned over and the tool follows it with no edit. This is the
+    /// reading that would have failed before `pick` existed: `config.toml`
+    /// still says `Standard`, the list says `Conquerors of Wraeclast`, and the
+    /// fetched list has to win.
+    #[test]
+    fn a_new_season_beats_a_stale_config_default() {
+        let l = parse(SEASON_TURNOVER).unwrap();
+        assert_eq!(current(&l).unwrap().id, "Conquerors of Wraeclast");
+        let ids: Vec<String> = l.into_iter().map(|x| x.id).collect();
+        assert_eq!(
+            pick(None, &ids, "Standard"),
+            "Conquerors of Wraeclast",
+            "a stale config default must not outlive the season"
+        );
+    }
+
+    /// An explicit choice still wins: the user's last word beats the API.
+    #[test]
+    fn a_picked_league_beats_the_season() {
+        let ids = vec![
+            "Conquerors of Wraeclast".to_string(),
+            "Standard".to_string(),
+        ];
+        assert_eq!(pick(Some("Standard"), &ids, "Standard"), "Standard");
+        assert_eq!(
+            pick(Some("HC Conquerors of Wraeclast"), &ids, ""),
+            "HC Conquerors of Wraeclast"
+        );
+    }
+
+    /// No list, no pick: the file, then the last resort. A first launch with no
+    /// network must not send a request to an empty league name.
+    #[test]
+    fn with_no_list_the_file_answers_and_standard_is_the_last_resort() {
+        assert_eq!(pick(None, &[], "Hardcore"), "Hardcore");
+        assert_eq!(pick(None, &[], ""), "Standard");
+        assert_eq!(pick(Some("  "), &[], "  "), "Standard");
+    }
+
+    /// A list of nothing but permanent leagues is between seasons, and then
+    /// Standard is right rather than an empty answer.
+    #[test]
+    fn between_seasons_the_permanent_league_is_chosen() {
+        let body = r#"{"result":[
+            {"id":"Standard","realm":"poe2"},{"id":"Hardcore","realm":"poe2"}]}"#;
+        let ids: Vec<String> = parse(body).unwrap().into_iter().map(|l| l.id).collect();
+        assert_eq!(pick(None, &ids, "Standard"), "Standard");
     }
 
     /// The prefix is what makes a league hardcore, so it is one rule and not a

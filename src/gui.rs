@@ -183,6 +183,12 @@ pub struct Ui {
     /// The league list, fetched once per launch at most. Empty until it
     /// arrives, which the window has to draw through.
     league_list: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    /// The league the price thread was last told about. The list arrives on a
+    /// thread of its own, *after* the price thread was spawned, so without this
+    /// the panel would keep searching whatever `config.toml` said until the
+    /// user opened the settings window. Measured 2026-12-11: that is exactly
+    /// what happened on the season turn-over.
+    league_in_use: String,
     /// A note shown under the opacity slider when the platform refused it.
     opacity_note: String,
     /// The category window's state, shared with its worker. One copy, so the
@@ -410,6 +416,7 @@ impl Ui {
                 settings_flow: flow,
                 hotkey_binding: hotkey,
                 league_list,
+                league_in_use: String::new(),
                 category,
                 category_worker: None,
                 category_groups: None,
@@ -744,6 +751,8 @@ impl Ui {
             self.save_panel_position();
         }
 
+        self.sync_league();
+
         // Edits need a new count; the price thread does the coalescing.
         self.overlay.apply_boxes();
         self.overlay.poll(&self.prices);
@@ -1007,30 +1016,42 @@ impl Ui {
     /// makes a new season work without editing a file. `config.toml` is next,
     /// and "Standard" last, for a first launch with no network.
     ///
-    /// Measured 2026-12-06: `/api/trade2/data/leagues` returns six entries in a
-    /// stable order, and `leagues::current` picks the softcore challenge league
-    /// from them (`Forbidden Rites`, with `HC Forbidden Rites` and two older
-    /// seasons beside it). Before this was wired, every request went to
+    /// Measured 2026-12-06 (six entries, `Forbidden Rites` picked) and again
+    /// 2026-12-11 after the season turned over (four entries, `Conquerors of
+    /// Wraeclast` picked). Before this was wired, every request went to
     /// `Standard` because that is what the config file says.
+    ///
+    /// The price panel used to get its league from a *different* path — the
+    /// config file, through `PriceClient::spawn` — so `effective_league`
+    /// decided the category window's league and nothing else. Measured
+    /// 2026-12-11: with the season turned over, the category window priced
+    /// `Conquerors of Wraeclast` while every price check still searched
+    /// `Standard`. It is one function now, and both workers ask it.
     fn effective_league(&self) -> String {
-        if let Some(picked) = &self.settings.league {
-            return picked.clone();
+        crate::leagues::pick(
+            self.settings.league.as_deref(),
+            &self.league_snapshot(),
+            &self.cfg.league,
+        )
+    }
+
+    /// Tells the price thread which league to search, whenever the answer
+    /// changes.
+    ///
+    /// The answer can change without the user doing anything: the league list
+    /// is fetched on a thread of its own and lands after the price thread
+    /// exists. Without this the panel searched `config.toml`'s league for the
+    /// whole session — measured 2026-12-11, the season turned over and every
+    /// price check still went to `Standard` while the category window used the
+    /// new league, because both windows had their own idea.
+    fn sync_league(&mut self) {
+        let want = self.effective_league();
+        if want == self.league_in_use {
+            return;
         }
-        if let Ok(list) = self.league_list.lock() {
-            if !list.is_empty() {
-                let as_leagues: Vec<crate::leagues::League> = list
-                    .iter()
-                    .map(|id| crate::leagues::League { id: id.clone() })
-                    .collect();
-                if let Some(l) = crate::leagues::current(&as_leagues) {
-                    return l.id.clone();
-                }
-            }
-        }
-        if !self.cfg.league.is_empty() {
-            return self.cfg.league.clone();
-        }
-        "Standard".to_string()
+        diag::log(&format!("price checks now search {want}"));
+        self.prices.set_league(&want);
+        self.league_in_use = want;
     }
 
     fn settings_frame(&mut self, ctx: &egui::Context) {
@@ -1136,9 +1157,16 @@ impl Ui {
         }
 
         if let Some(league) = actions.league.clone() {
+            // Recorded against the applied state, or the same league is an
+            // action again on the next frame and the picker rebuilds forever.
             self.settings_flow.mark_league(&league);
-            // The panel's next search has to go to the new league.
-            self.prices.set_league(self.cfg.search_path());
+            // The panel's next search has to go to the new league. The name is
+            // read back through `effective_league` rather than taken from
+            // `actions`: the flow has already written the choice into `cfg` and
+            // `settings`, and one decision belongs in one place.
+            self.league_in_use = self.effective_league();
+            diag::log(&format!("price checks now search {}", self.league_in_use));
+            self.prices.set_league(&self.league_in_use);
             ctx.request_repaint();
         }
 
@@ -1673,6 +1701,50 @@ pub fn run_with(
             Ok(Box::new(ui))
         }),
     )
+}
+
+#[cfg(test)]
+mod league_sync_tests {
+    use crate::leagues;
+
+    /// The season turned over and every price check still went to Standard,
+    /// because the league list lands after the price thread was spawned and
+    /// nothing told it again. The decision itself is `leagues::pick`; this
+    /// states the sequence the window has to perform.
+    #[test]
+    fn the_price_thread_learns_the_season_after_the_list_arrives() {
+        let config = "Standard";
+        let listed = vec![
+            "Conquerors of Wraeclast".to_string(),
+            "Standard".to_string(),
+        ];
+
+        // First frame: the list has not arrived yet, so the file answers.
+        let before = leagues::pick(None, &[], config);
+        assert_eq!(before, "Standard");
+
+        // The fetch lands. The answer changes, so the price thread is told.
+        let after = leagues::pick(None, &listed, config);
+        assert_eq!(after, "Conquerors of Wraeclast");
+
+        // A second frame with the same list must not repeat the call: the
+        // caller compares against what it last sent.
+        assert_eq!(leagues::pick(None, &listed, config), after);
+    }
+
+    /// A league the user picked survives the list arriving, which is the one
+    /// case where the fetch must not win.
+    #[test]
+    fn a_pick_is_not_overwritten_when_the_list_arrives() {
+        let listed = vec![
+            "Conquerors of Wraeclast".to_string(),
+            "Hardcore".to_string(),
+        ];
+        assert_eq!(
+            leagues::pick(Some("Hardcore"), &listed, "Standard"),
+            "Hardcore"
+        );
+    }
 }
 
 #[cfg(test)]

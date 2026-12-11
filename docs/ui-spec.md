@@ -532,7 +532,9 @@ Measured, with the command that produced it:
 | `+0.3 metres ...` needs a mid-sentence singular | `index::tests::a_plural_in_the_middle_of_a_rune_line_still_resolves`, live item 2026-12-12 |
 | a new `stats.json` drops the built index | `worker::season_tests::a_downloaded_stats_file_drops_the_old_index` — measured 2026-12-14: before this, the TTL downloaded the file and skipped the rebuild, so a new season kept answering from the old stat list until the process was restarted by hand |
 | `items.json` and `static.json` leave the index alone | `worker::season_tests::a_downloaded_items_file_keeps_the_index` |
-| the league list covers the new season with no edit | `leagues::tests::the_challenge_league_is_chosen_not_standard`, `a_seasonless_list_falls_back_to_standard`; live: `/api/trade2/data/leagues` returned 6 entries, `current()` picked `Forbidden Rites` |
+| the league list covers the new season with no edit | `leagues::tests::the_challenge_league_is_chosen_not_standard`, `a_seasonless_list_falls_back_to_standard`; live 2026-12-06: 6 entries, `current()` picked `Forbidden Rites`. live 2026-12-11 after the turn-over: 4 entries, `current()` picked `Conquerors of Wraeclast` |
+| a stale `config.toml` league does not outlive the season | `leagues::tests::a_new_season_beats_a_stale_config_default`; the price panel gets its league from `leagues::pick` through `sync_league`, and `main.rs` uses the same function (`league_now`) |
+| a league the user picked survives the list arriving | `leagues::tests::a_picked_league_beats_the_season`, `gui::league_sync_tests::a_pick_is_not_overwritten_when_the_list_arrives` |
 | hiding a category is reversible and moves the choice | `category_panel::hidden_tests::*` (5 tests) |
 | the hidden list survives a file round trip, whole or not at all | `settings::category_hidden_tests::*` (4 tests) |
 | the settings window draws with 14 groups and no panic | `settings_ui::category_frame_tests::*` (3 tests) |
