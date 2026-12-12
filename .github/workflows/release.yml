@@ -174,12 +174,37 @@ jobs:
           if ($out -match "VCRUNTIME|MSVCP|api-ms-win-crt") {
             throw "the executable still depends on the Visual C++ runtime"
           }
+      # An unsigned executable that takes a global hotkey and reads the
+      # clipboard is the shape a scanner suspects. The version block is what
+      # lets the file name its product and its author; measured 2026-12-15 the
+      # published binary had no resource directory at all. Checked here from
+      # the file, not from the build log.
+      - name: The executable must carry a version resource
+        shell: python
+        run: |
+          import subprocess, sys
+          r = subprocess.run(
+              [sys.executable, "scripts/pe_resource.py", "target/release/poe2-pricecheck.exe"]
+          )
+          if r.returncode != 0:
+              sys.exit("the published executable has no version resource")
+
       - name: Upload the dependency list
         uses: actions/upload-artifact@v4
         with:
           name: windows-dependents
           path: dependents.txt
           if-no-files-found: error
+
+      - name: Hash the executable
+        id: hash
+        shell: pwsh
+        run: |
+          $h = (Get-FileHash target/release/poe2-pricecheck.exe -Algorithm SHA256).Hash.ToLower()
+          $size = (Get-Item target/release/poe2-pricecheck.exe).Length
+          "sha=$h" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "size=$size" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Output "sha256: $h  size: $size"
 
       - name: Publish tagged release
         if: github.ref_type == 'tag'
@@ -188,11 +213,19 @@ jobs:
           files: target/release/poe2-pricecheck.exe
           name: poe2-pricecheck ${{ steps.ver.outputs.version }}
           body: |
+            Version: ${{ steps.ver.outputs.version }}
             Built from commit `${{ steps.stamp.outputs.short }}` at ${{ steps.stamp.outputs.time }}.
 
             Download `poe2-pricecheck.exe` and run it. Windows shows a SmartScreen
             warning because the file is not code-signed: **More info** then
             **Run anyway**.
+
+            **Antivirus.** An unsigned tool that takes a global hotkey and reads
+            the clipboard looks like a keylogger to a scanner. The file carries a
+            version block, a product name and a manifest for that reason, and the
+            README lists the exception steps. Check the hash yourself:
+
+            https://www.virustotal.com/gui/file/${{ steps.hash.outputs.sha }}
           generate_release_notes: true
           draft: false
 
@@ -208,6 +241,9 @@ jobs:
           git push --force origin refs/tags/latest
           echo "refs/tags/latest -> ${{ github.sha }}"
 
+      # The hash is what a user can check without trusting the page, and it is
+      # the key a VirusTotal report is looked up by. Computed from the artifact
+      # that is about to be uploaded, not from a rebuild.
       - name: Publish rolling latest build
         if: github.ref_type == 'branch'
         uses: softprops/action-gh-release@v2
@@ -217,9 +253,22 @@ jobs:
           body: |
             Version: ${{ steps.ver.outputs.version }}
             Built from commit `${{ steps.stamp.outputs.short }}` at ${{ steps.stamp.outputs.time }}.
+            Size: ${{ steps.hash.outputs.size }} bytes
+            SHA256: `${{ steps.hash.outputs.sha }}`
 
             Download the .exe below and run it. Nothing else is needed.
             The log is in `%APPDATA%\poe2pricecheck\poe2-pricecheck\config\pricecheck.log`.
+
+            **Antivirus.** The file is not code-signed, and a tool that takes a
+            global hotkey and reads the clipboard looks like a keylogger to a
+            scanner. It carries a version block, a product name and a manifest
+            for that reason. If your scanner removes it, see the exception
+            steps in the README. Before running it you can look the hash up:
+
+            https://www.virustotal.com/gui/file/${{ steps.hash.outputs.sha }}
+
+            A report only exists if someone has uploaded this exact file. An
+            empty page means nobody has, not that the file is clean.
           files: target/release/poe2-pricecheck.exe
           prerelease: true
           make_latest: "false"

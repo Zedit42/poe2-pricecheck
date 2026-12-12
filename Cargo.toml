@@ -1,10 +1,18 @@
 [package]
 name = "poe2-pricecheck"
-version = "0.11.0"
+version = "0.12.0"
 edition = "2021"
 rust-version = "1.92"
 description = "Lightweight Path of Exile 2 price check overlay"
 license = "MIT"
+
+# Windows resource embedding: the version block, the icon and the manifest that
+# an unsigned executable needs before a scanner will treat it as an ordinary
+# desktop application. A build dependency of the script, not of the crate: it
+# writes no code into the binary, and the link only happens for a Windows
+# target (see build.rs).
+[build-dependencies]
+embed-resource = "2"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }

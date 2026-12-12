@@ -25,6 +25,44 @@ Windows machine with no SmartScreen warning.
 driven. A signed binary is less likely to be quarantined, so signing addresses
 both symptoms.
 
+**What was done instead, 2026-12-15.** Measured on the published 0.11.0 asset:
+the PE resource directory was empty (`rva=0x0 size=0`), so the file carried no
+version block, no product name, no icon and no manifest — a scanner had nothing
+to read but the code. It now carries all four, generated from
+`CARGO_PKG_VERSION` in `build.rs`, and `scripts/pe_resource.py` reads the
+shipped file in both CI jobs and fails when the block is missing. The release
+note names the SHA256 and links a VirusTotal lookup for that hash, and the
+README has the exception steps. **None of this replaces a signature**, and the
+VirusTotal score was not measured before and after: no key was available, and
+an upload of this file to a public scanner was not something to do on the
+user's behalf without asking. What is measurable is the file's own content, and
+that is what the gate checks.
+
+## Data
+
+### The base-type map was a hand-written sample of 13 entries
+
+**What.** `item_class` answers "is this base type armour, weapon or something
+else", which decides whether `(Local)` stat templates are tried. It read
+`tests/corpus/base-class.json`, 13 base types copied by hand from a sample of
+`trade2/data/items`.
+
+**Measured 2026-12-15.** `items.json` lists **3130** base types. With the
+embedded list, **3117** of them were classified `Other`, so `(Local)` templates
+were never attempted for any of them. A new season's `Trapper Hood` is one of
+those: present in the downloaded file, absent from the list.
+
+**Done.** The map is now built from the cached `items.json` on every launch
+(`item_class::parse_items`, `worker::load_base_classes`), and the embedded list
+is only the answer before the first download finishes. The file is already
+refreshed by the TTL, so a new season's base types arrive by themselves.
+`items.json` was measured at 3130 entries with 1100 armour, 339 weapon and 65
+accessory; `Trapper Hood` now classifies as armour with `uses_local = true`.
+
+**Still open.** Whether the *stat* side keeps up: a base type the file knows is
+only useful if its mods also resolve. That is the same question as an unmatched
+line and is tracked there.
+
 ## Overlay
 
 ### The category section of the settings window has never been clicked

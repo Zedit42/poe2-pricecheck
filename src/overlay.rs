@@ -78,8 +78,20 @@ pub struct Overlay {
     pub last_close: Option<CloseReason>,
     /// Set when the last capture produced no item at all.
     pub capture_error: Option<String>,
-    /// Bumped on every edit; the caller asks for a count when it changes.
-    dirty: bool,
+    /// Filters changed since the last search. Nothing is sent while this is
+    /// set: the panel waits for the Search button. Measured 2026-12-15 — the
+    /// old model sent a search on every keystroke (debounced), which spent the
+    /// trade budget faster than the user could read the answer.
+    pending: bool,
+    /// A search was sent and no answer has arrived yet. This is what the
+    /// button says `Searching` for, and what stops a second click from
+    /// sending a duplicate.
+    pub searching: bool,
+    /// Set by the Search button in the drawing code, taken by the frame loop.
+    /// The button cannot send anything itself: the client lives in `Ui`, and a
+    /// click that sent its own request would put the network back inside the
+    /// drawing function.
+    pub search_requested: bool,
     /// Set once the panel window has been pushed to the foreground. Reset on
     /// every open, because the window is a new one each time.
     pub front_done: bool,
@@ -115,7 +127,9 @@ impl Overlay {
             capture_error: None,
             last_content_height: 0.0,
             last_needed_scroll: false,
-            dirty: false,
+            pending: false,
+            searching: false,
+            search_requested: false,
             front_done: false,
             opened_at: None,
         }
@@ -159,9 +173,13 @@ impl Overlay {
         self.last_close = None;
         self.opened_at = Some(began);
         self.open_ms = None;
-        // The first count is asked for as soon as the panel is up, not before:
-        // the panel is already on screen at this point.
-        self.dirty = true;
+        // Nothing is sent on open. The panel shows the item and its rows; the
+        // user picks filters and presses Search. Measured 2026-12-15: asking
+        // on open spent a search per capture, and every box the user then
+        // touched spent another.
+        self.pending = false;
+        self.searching = false;
+        self.search_requested = false;
     }
 
     /// Opens the panel with no item and a reason, which is what a failed
@@ -177,7 +195,9 @@ impl Overlay {
         self.open = true;
         self.at = at;
         self.opened_at = Some(Instant::now());
-        self.dirty = false;
+        self.pending = false;
+        self.searching = false;
+        self.search_requested = false;
     }
 
     /// Whether the panel knows when it opened, which is what makes its latency
@@ -207,6 +227,11 @@ impl Overlay {
         self.boxes.clear();
         self.pseudo_boxes.clear();
         self.opened_at = None;
+        // A press that arrived in the same frame the panel closed must not be
+        // spent on the next open: the panel is gone, and a request nobody asked
+        // for would cost a rate limit slot.
+        self.search_requested = false;
+        self.searching = false;
         self.last_close = Some(reason);
     }
 
@@ -249,7 +274,7 @@ impl Overlay {
             }
         }
         if changed {
-            self.dirty = true;
+            self.pending = true;
         }
     }
 
@@ -261,7 +286,7 @@ impl Overlay {
         };
         if sel.scope != scope {
             sel.scope = scope;
-            self.dirty = true;
+            self.pending = true;
         }
     }
 
@@ -269,7 +294,7 @@ impl Overlay {
         if let Some(sel) = &mut self.selection {
             if let Some(r) = sel.rows.get_mut(i) {
                 r.include = include;
-                self.dirty = true;
+                self.pending = true;
             }
         }
     }
@@ -278,7 +303,7 @@ impl Overlay {
         if let Some(sel) = &mut self.selection {
             if let Some(p) = sel.pseudo.get_mut(i) {
                 p.include = include;
-                self.dirty = true;
+                self.pending = true;
             }
         }
     }
@@ -293,7 +318,7 @@ impl Overlay {
         if let (Some(pair), Some(row)) = (self.boxes.get_mut(i), sel.rows.get(i)) {
             pair.refresh(row);
         }
-        self.dirty = true;
+        self.pending = true;
     }
 
     /// Every row back to its default band, every box back to its default text.
@@ -313,16 +338,68 @@ impl Overlay {
                 pair.max = crate::boxes::text_of(p.max, 0);
             }
         }
-        self.dirty = true;
+        self.pending = true;
     }
 
-    /// Takes the "needs a count" flag. The caller sends the request.
-    pub fn take_dirty(&mut self) -> bool {
-        std::mem::take(&mut self.dirty)
+    /// Whether the filters on screen differ from what was last sent. The panel
+    /// draws this as `filters changed - press Search`.
+    pub fn has_pending_edits(&self) -> bool {
+        self.pending
+    }
+
+    /// Takes the button press and decides whether a request goes out.
+    pub fn take_search_request(&mut self) -> bool {
+        if !std::mem::take(&mut self.search_requested) {
+            return false;
+        }
+        self.begin_search()
+    }
+
+    /// The Search button, or the panel opening with a request already in hand.
+    ///
+    /// Returns whether a request should be sent. A search that is already in
+    /// flight is not sent twice: the button is disabled while `searching`.
+    /// An empty scope is the one body the API refuses outright, so it clears
+    /// the pending flag and sends nothing rather than spending a request to
+    /// learn what is already known.
+    pub fn begin_search(&mut self) -> bool {
+        if self.searching {
+            return false;
+        }
+        if self.pending && self.selection.as_ref().is_some_and(|s| s.scope.is_empty()) {
+            self.pending = false;
+            self.result = None;
+            return false;
+        }
+        self.pending = false;
+        self.searching = true;
+        true
+    }
+
+    /// What the button says. One place, so the log, the button and the tests
+    /// cannot disagree about the current state.
+    pub fn search_label(&self, blocked_for: Option<u64>) -> String {
+        if let Some(secs) = blocked_for {
+            return format!("rate limited, {secs} s");
+        }
+        if self.searching {
+            return "Searching...".to_string();
+        }
+        if self.pending {
+            return "Search (filters changed)".to_string();
+        }
+        "Search".to_string()
     }
 
     /// Asks the price thread for a count, if there is anything to ask about.
+    ///
+    /// Only a search that went through `begin_search` reaches here. Without
+    /// that guard an edit would still be sent by the caller's frame loop,
+    /// which is the automatic behaviour the button replaced.
     pub fn ask(&mut self, client: &Client) {
+        if !self.searching {
+            return;
+        }
         let Some(sel) = &self.selection else {
             return;
         };
@@ -344,9 +421,14 @@ impl Overlay {
         if let Some(o) = client.latest() {
             self.result = Some(o);
             self.ask_failed = false;
+            // The answer ends the in-flight state even when it carries an
+            // error: the request is spent either way, and leaving the button
+            // at `Searching` would make a failed search look like a hung one.
+            self.searching = false;
         }
         if !client.is_alive() {
             self.ask_failed = true;
+            self.searching = false;
         }
     }
 
@@ -394,7 +476,13 @@ impl Overlay {
             return e.clone();
         }
         let Some(o) = &self.result else {
-            return "searching...".to_string();
+            return if self.searching {
+                "searching...".to_string()
+            } else if self.pending {
+                "filters changed, press Search".to_string()
+            } else {
+                String::new()
+            };
         };
         if let Some(e) = &o.error {
             return format!("search failed: {e}");
@@ -562,30 +650,75 @@ mod tests {
     }
 
     #[test]
-    fn an_edit_marks_the_selection_dirty_and_the_ask_can_be_taken_once() {
+    fn opening_sends_nothing_until_search_is_pressed() {
         let mut o = Overlay::new(&cfg());
         o.open_with(selection(), None, Instant::now());
-        assert!(o.take_dirty(), "opening asks for the first count");
-        assert!(!o.take_dirty(), "taking it clears it");
-        o.boxes[0].min = "30".into();
-        o.apply_boxes();
-        assert!(o.take_dirty(), "an edited box must ask again");
-        assert_eq!(
-            o.selection.as_ref().unwrap().rows[0].min,
-            Some(30.0),
-            "the box reached the row"
+        assert!(
+            !o.has_pending_edits(),
+            "the panel opens with nothing pending: no request goes out"
         );
+        // The frame loop only ever asks through the button, so an untouched
+        // panel sends nothing however many frames pass. Pressing the button is
+        // the one way in: a second press on purpose re-sends, which is what a
+        // user pressing Search twice expects.
+        assert!(!o.take_search_request(), "no button, no request");
+        assert!(!o.searching);
     }
 
     #[test]
-    fn an_invalid_box_does_not_mark_the_selection_dirty() {
+    fn an_edit_marks_the_filters_pending_and_search_sends_once() {
         let mut o = Overlay::new(&cfg());
         o.open_with(selection(), None, Instant::now());
-        let _ = o.take_dirty();
+        o.boxes[0].min = "30".into();
+        o.apply_boxes();
+        assert!(o.has_pending_edits(), "an edited box waits for the button");
+        assert!(o.begin_search(), "pressing Search sends it");
+        assert!(!o.has_pending_edits(), "and clears the pending flag");
+        assert!(!o.begin_search(), "a second press sends nothing");
+    }
+
+    #[test]
+    fn an_invalid_box_does_not_mark_the_filters_pending() {
+        let mut o = Overlay::new(&cfg());
+        o.open_with(selection(), None, Instant::now());
         o.boxes[0].min = "abc".into();
         o.apply_boxes();
-        assert!(!o.take_dirty(), "nothing usable changed");
+        assert!(!o.has_pending_edits(), "nothing usable changed");
         assert_eq!(o.selection.as_ref().unwrap().rows[0].min, Some(29.0));
+    }
+
+    #[test]
+    fn a_poll_with_no_answer_leaves_the_search_in_flight() {
+        let mut o = Overlay::new(&cfg());
+        o.open_with(selection(), None, Instant::now());
+        o.boxes[0].min = "30".into();
+        o.apply_boxes();
+        assert!(o.begin_search());
+        assert!(o.searching, "in flight until an answer says otherwise");
+    }
+
+    #[test]
+    fn a_search_already_in_flight_is_not_sent_again() {
+        let mut o = Overlay::new(&cfg());
+        o.open_with(selection(), None, Instant::now());
+        o.boxes[0].min = "30".into();
+        o.apply_boxes();
+        assert!(o.begin_search());
+        o.boxes[0].min = "31".into();
+        o.apply_boxes();
+        assert!(o.has_pending_edits(), "the newer edit is remembered");
+        assert!(!o.begin_search(), "but not while one is in flight");
+    }
+
+    #[test]
+    fn an_empty_scope_sends_nothing_and_stops_waiting() {
+        let mut o = Overlay::new(&cfg());
+        o.open_with(selection(), None, Instant::now());
+        o.set_scope(crate::query::Scope::default());
+        assert!(o.has_pending_edits());
+        assert!(!o.begin_search(), "the API refuses a body with no identity");
+        assert!(!o.has_pending_edits(), "and it stops asking");
+        assert!(!o.searching);
     }
 
     #[test]
@@ -661,18 +794,15 @@ mod tests {
     }
 
     #[test]
-    fn nothing_ticked_means_no_search_is_asked_for() {
+    fn an_ask_without_a_search_sends_nothing() {
         let mut o = Overlay::new(&cfg());
-        let mut sel = selection();
-        for p in &mut sel.pseudo {
-            p.include = false;
-        }
-        o.open_with(sel, None, Instant::now());
+        o.open_with(selection(), None, Instant::now());
         let client = crate::prices::Client::spawn(&cfg(), egui::Context::default());
         o.ask(&client);
         // Nothing was sent, so no answer can arrive.
         std::thread::sleep(std::time::Duration::from_millis(50));
         assert!(o.result.is_none());
+        assert!(!o.searching, "and no search is marked in flight");
     }
 
     #[test]

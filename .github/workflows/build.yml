@@ -52,6 +52,19 @@ jobs:
       - name: Release build (static CRT)
         run: cargo build --release --locked
 
+      # The block is written by build.rs, which only runs for a Windows target
+      # on a Windows host. Without this the check would pass on a Mac (where it
+      # is skipped) and say nothing about the artifact.
+      - name: The binary must carry a version resource
+        shell: python
+        run: |
+          import subprocess, sys
+          r = subprocess.run(
+              [sys.executable, "scripts/pe_resource.py", "target/release/poe2-pricecheck.exe"]
+          )
+          if r.returncode != 0:
+              sys.exit("the executable has no version resource")
+
       - name: Binary size and dependencies
         shell: pwsh
         run: |

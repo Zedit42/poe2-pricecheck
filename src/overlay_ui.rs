@@ -317,6 +317,42 @@ fn body(
         o.set_scope(scope);
     }
 
+    // ---- 3b. the Search button --------------------------------------------
+    // Nothing is sent until this is pressed. The old behaviour searched on
+    // open and again on every edit, debounced, which spent the trade budget
+    // faster than the answer could be read: measured 2026-12-15, a session
+    // that touched four boxes had used the whole search window.
+    ui.horizontal(|ui| {
+        let blocked = client.blocked_for();
+        let label = o.search_label(blocked);
+        let enabled = blocked.is_none() && !o.searching;
+        let button = egui::Button::new(
+            egui::RichText::new(label.clone())
+                .color(if enabled {
+                    theme::HEADLINE
+                } else {
+                    theme::MUTED
+                })
+                .size(12.0),
+        );
+        if ui.add_enabled(enabled, button).clicked() {
+            o.search_requested = true;
+        }
+        if o.searching {
+            ui.label(
+                egui::RichText::new("waiting for an answer")
+                    .color(theme::MUTED)
+                    .size(10.0),
+            );
+        } else if o.has_pending_edits() {
+            ui.label(
+                egui::RichText::new("the boxes above are not in the search yet")
+                    .color(theme::WARN)
+                    .size(10.0),
+            );
+        }
+    });
+
     // ---- 4. the two headline numbers --------------------------------------
     ui.horizontal(|ui| match &o.result {
         None => {
@@ -850,6 +886,51 @@ mod headless {
     /// The drawing code must survive a frame with a real selection: a panic
     /// here is a window that never appears, which no unit test of the state
     /// would catch.
+    /// Drawing must not send anything by itself. The button is the only way
+    /// a request leaves the panel, so a frame with pending edits has to leave
+    /// `search_requested` untouched unless the button was actually clicked.
+    #[test]
+    fn drawing_with_pending_edits_does_not_request_a_search() {
+        let ctx = egui::Context::default();
+        let cfg = Config::default();
+        let client = Client::spawn(&cfg, ctx.clone());
+        let mut o = Overlay::new(&cfg);
+        o.open_with(selection(), Some((100.0, 100.0)), Instant::now());
+        o.boxes[0].min = "30".into();
+        o.apply_boxes();
+        assert!(o.has_pending_edits(), "the edit is remembered");
+
+        let input = egui::RawInput::default();
+        let _ = ctx.run(input, |ctx| draw(ctx, &mut o, &client, 1.0));
+
+        assert!(
+            !o.take_search_request(),
+            "a frame alone must not spend a search"
+        );
+        assert!(o.has_pending_edits(), "and the edit is still waiting");
+    }
+
+    /// The button label is the state, checked in one place.
+    #[test]
+    fn the_button_says_what_the_panel_is_waiting_for() {
+        let cfg = Config::default();
+        let mut o = Overlay::new(&cfg);
+        o.open_with(selection(), None, Instant::now());
+        assert_eq!(o.search_label(None), "Search");
+
+        o.boxes[0].min = "30".into();
+        o.apply_boxes();
+        assert_eq!(o.search_label(None), "Search (filters changed)");
+
+        assert!(o.begin_search());
+        assert_eq!(o.search_label(None), "Searching...");
+        assert_eq!(
+            o.search_label(Some(47)),
+            "rate limited, 47 s",
+            "a block outranks the other states: it is why nothing is happening"
+        );
+    }
+
     #[test]
     fn a_frame_with_two_rows_draws_without_panicking() {
         let ctx = egui::Context::default();

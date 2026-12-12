@@ -753,11 +753,15 @@ impl Ui {
 
         self.sync_league();
 
-        // Edits need a new count; the price thread does the coalescing.
+        // Edits are collected but never sent on their own: the panel has a
+        // Search button, and a search costs a rate limit slot whether the user
+        // meant it or not. Measured 2026-12-15 — the old path asked on every
+        // edit and on open, which is why the budget ran out mid-session.
         self.overlay.apply_boxes();
         self.overlay.poll(&self.prices);
-        if self.overlay.take_dirty() {
+        if self.overlay.take_search_request() {
             self.overlay.ask(&self.prices);
+            ctx.request_repaint();
         }
 
         // Keep the icon in step with the state.

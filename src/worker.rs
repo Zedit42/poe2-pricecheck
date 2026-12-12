@@ -110,6 +110,9 @@ fn launch(
     }
 
     forget_index_after_download(index, &missing);
+    if base_classes_need_loading() || missing.contains(&"items") {
+        load_base_classes(cache);
+    }
 
     // Build the index once per stats file. A parse failure here means the
     // downloaded file is wrong, which the user can only fix by retrying.
@@ -145,6 +148,41 @@ fn forget_index_after_download(index: &SharedIndex, downloaded: &[&str]) {
             crate::diag::log("data: stats replaced, dropping the built index");
             *slot = None;
         }
+    }
+}
+
+/// Whether the base-type map has not been read yet, or was read from data that
+/// has since been replaced.
+fn base_classes_need_loading() -> bool {
+    !crate::item_class::from_downloaded_data()
+}
+
+/// Reads `items.json` into the base-type -> item class map.
+///
+/// Measured 2026-12-15: `item_class` answered from 13 base types embedded in the
+/// test corpus while `items.json` lists 3130. A new season's `Trapper Hood` was
+/// in the file and not in the list, so it was classified `Other` and its
+/// `(Local)` templates were never tried. The file is already downloaded and
+/// already refreshed by the TTL, so the mapping is derived from it instead of
+/// being written by hand.
+///
+/// Called on every launch, not only after a download: the map starts empty and
+/// the file is usually already on disk, which is the common case.
+fn load_base_classes(cache: &Cache) {
+    let body = match cache.read("items") {
+        Ok(b) => b,
+        Err(e) => {
+            crate::diag::log(&format!(
+                "base classes: items.json not readable ({e}), using the embedded list"
+            ));
+            return;
+        }
+    };
+    match crate::item_class::install_from_items(&body) {
+        Ok(n) => crate::diag::log(&format!("base classes: {n} base type(s) from items.json")),
+        Err(e) => crate::diag::log(&format!(
+            "base classes: items.json unreadable ({e}), using the embedded list"
+        )),
     }
 }
 

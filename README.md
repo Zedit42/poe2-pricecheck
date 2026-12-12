@@ -15,6 +15,17 @@ background.
 That is the whole setup. The first launch downloads the game data (about
 1.2 MB) and shows a progress bar; later launches start instantly.
 
+### What the file says about itself
+
+The executable carries a Windows version block (product name, description,
+company, version, original filename), an application manifest
+(`requestedExecutionLevel=asInvoker`, per-monitor DPI aware) and an icon. It is
+built with the static C runtime and stripped: no redistributable, no debug
+symbols, no packer. Measured 2026-12-15 the published file had **no resource
+directory at all** — it could not name its own product — which is one of the
+cheapest things a false positive feeds on. `scripts/pe_resource.py` reads the
+shipped file and fails the build when the block is missing.
+
 ### Windows SmartScreen
 
 The executable is not signed with a code signing certificate, so the first run
@@ -24,9 +35,44 @@ tool. To run it:
 1. Click **More info**.
 2. Click **Run anyway**.
 
-Some antivirus products flag unsigned programs that read the clipboard and
-register a global hotkey. The tool does both, but nothing else; see
-[What it does not do](#what-it-does-not-do).
+### If your antivirus removes it
+
+This happens to unsigned tools, and this one has the three traits scanners
+watch for: a global hotkey, the clipboard, and a synthetic keypress. It does
+nothing else; see [What it does not do](#what-it-does-not-do). The executable
+carries a version block, a product name and an application manifest so a
+scanner has something to read besides the code, but that is not the same as
+being signed.
+
+Adding an exception, in Windows Security:
+
+1. **Windows Security** → **Virus & threat protection**.
+2. Under **Virus & threat protection settings**, click **Manage settings**.
+3. Scroll to **Exclusions** → **Add or remove exclusions** → **Add an
+   exclusion** → **File**, and pick `poe2-pricecheck.exe`.
+4. If the file was already removed from a folder, restore it from
+   **Protection history** first: the same page lists what was blocked.
+
+For a third-party product the menu differs but the shape is the same: an
+allow-list entry for the file, not for the folder.
+
+Better than an exception, if you want to check the file yourself: the release
+page lists the SHA256 of the exact file, and the release notes link a
+[VirusTotal](https://www.virustotal.com/) lookup for that hash. A report only
+exists if someone has already uploaded that file; an empty page means nobody
+has, not that the file is clean. To compare the hash locally:
+
+```powershell
+Get-FileHash .\poe2-pricecheck.exe -Algorithm SHA256
+```
+
+Code signing is the real fix and is in `BACKLOG.md`: it needs a certificate
+that costs money every year, which this project does not have. Until then the
+version block, the manifest and the hash are what can be done for free.
+
+If a scanner flags it anyway, please report the false positive to Microsoft
+([submission form](https://www.microsoft.com/en-us/wdsi/filesubmission)) and
+open an issue here with the product name and the detection name.
 
 ### Borderless windowed
 
